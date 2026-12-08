@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import {
   ADMIN_DEMO_PHONE,
   ADMIN_EMAIL,
+  addNotificationRecipient,
   buildWhatsAppAppointmentLink,
   buildWhatsAppLoyaltyLink,
   buildWhatsAppPromoLink,
@@ -14,21 +15,24 @@ import {
   createPromotion,
   DAILY_TOTAL_SLOTS,
   deletePromotion,
+  deleteNotificationRecipient,
   fetchAdminOverview,
+  fetchNotificationRecipients,
   formatDateLong,
   formatDateTimeShort,
   formatPhoneDisplay,
   formatTimeFromIso,
   getMexicoHour,
   isValidPhone,
-  PRODUCTION_SECURITY_SQL,
   redeemReward,
+  updateNotificationRecipient,
   subscribeToAllBusinessChanges,
   togglePromotionActive,
   toMexicoDateStr,
   type AdminOverviewData,
   type Appointment,
   type PromotionItem,
+  type NotificationRecipient,
 } from '../services/barberService'
 
 const session = ref<Session | null>(null)
@@ -38,7 +42,7 @@ const password = ref('')
 const authError = ref('')
 const signingIn = ref(false)
 
-const activeTab = ref<'dashboard' | 'appointments' | 'promos' | 'customers' | 'events'>('dashboard')
+const activeTab = ref<'dashboard' | 'appointments' | 'promos' | 'recipients' | 'customers' | 'events'>('dashboard')
 const loadingData = ref(false)
 const lastSyncLabel = ref('')
 const actionLoadingId = ref<string | null>(null)
@@ -56,13 +60,21 @@ const promoMessage = ref('')
 const promoDate = ref(toMexicoDateStr(new Date()))
 const promoPrice = ref<string>('')
 const publishingPromo = ref(false)
-const copiedNotice = ref('')
 
 // Herramienta de envío directo / demo a cualquier número de WhatsApp
 const demoTargetPhone = ref(ADMIN_DEMO_PHONE)
 const demoTargetName = ref('Cliente Demo')
 const demoPreset = ref<'promo' | 'confirm' | 'loyalty' | 'custom'>('confirm')
 const demoCustomMessage = ref('')
+
+// Administración de números que recibirán avisos operativos de nuevas citas.
+const notificationRecipients = ref<NotificationRecipient[]>([])
+const recipientLabel = ref('')
+const recipientPhone = ref('')
+const recipientSaving = ref(false)
+const recipientActionId = ref<string | null>(null)
+const recipientError = ref('')
+const recipientNotice = ref('')
 
 const overview = ref<AdminOverviewData>({
   appointments: [],
@@ -71,7 +83,7 @@ const overview = ref<AdminOverviewData>({
   services: [],
   promotions: [],
   promotionsTableMissing: false,
-  securityRpcReady: true,
+  securityRpcReady: false,
 })
 
 let unsubscribeRealtime: (() => void) | null = null
@@ -285,6 +297,7 @@ async function loadOverview(silent = false) {
   errorMsg.value = ''
   try {
     overview.value = await fetchAdminOverview()
+    await loadNotificationRecipients()
     updateSyncClock()
   } catch (err) {
     errorMsg.value =
@@ -292,6 +305,84 @@ async function loadOverview(silent = false) {
   } finally {
     if (!silent) loadingData.value = false
   }
+}
+
+async function loadNotificationRecipients() {
+  try {
+    notificationRecipients.value = await fetchNotificationRecipients()
+    recipientError.value = ''
+  } catch (err) {
+    notificationRecipients.value = []
+    recipientError.value = err instanceof Error ? err.message : 'No se pudieron cargar los números.'
+  }
+}
+
+async function handleAddRecipient() {
+  recipientError.value = ''
+  recipientNotice.value = ''
+  recipientSaving.value = true
+  try {
+    await addNotificationRecipient(recipientLabel.value, recipientPhone.value)
+    recipientLabel.value = ''
+    recipientPhone.value = ''
+    recipientNotice.value = 'Número agregado. Recibirá avisos cuando esté activo y desbloqueado.'
+    await loadNotificationRecipients()
+  } catch (err) {
+    recipientError.value = err instanceof Error ? err.message : 'No se pudo agregar el número.'
+  } finally {
+    recipientSaving.value = false
+  }
+}
+
+async function handleToggleRecipientBlocked(recipient: NotificationRecipient) {
+  recipientActionId.value = recipient.id
+  recipientError.value = ''
+  recipientNotice.value = ''
+  try {
+    await updateNotificationRecipient(recipient.id, { is_blocked: !recipient.is_blocked })
+    recipientNotice.value = recipient.is_blocked ? 'Número desbloqueado.' : 'Número bloqueado; no recibirá nuevos avisos.'
+    await loadNotificationRecipients()
+  } catch (err) {
+    recipientError.value = err instanceof Error ? err.message : 'No se pudo cambiar el bloqueo.'
+  } finally {
+    recipientActionId.value = null
+  }
+}
+
+async function handleToggleRecipientActive(recipient: NotificationRecipient) {
+  recipientActionId.value = recipient.id
+  recipientError.value = ''
+  recipientNotice.value = ''
+  try {
+    await updateNotificationRecipient(recipient.id, { is_active: !recipient.is_active })
+    recipientNotice.value = recipient.is_active ? 'Número desactivado.' : 'Número activado.'
+    await loadNotificationRecipients()
+  } catch (err) {
+    recipientError.value = err instanceof Error ? err.message : 'No se pudo cambiar el estado.'
+  } finally {
+    recipientActionId.value = null
+  }
+}
+
+async function handleRemoveRecipient(recipient: NotificationRecipient) {
+  if (!window.confirm(`¿Eliminar ${recipient.label} (${formatPhoneDisplay(recipient.phone)}) de los destinatarios? Se conservará una baja lógica para la bitácora.`)) return
+  recipientActionId.value = recipient.id
+  recipientError.value = ''
+  recipientNotice.value = ''
+  try {
+    await deleteNotificationRecipient(recipient.id)
+    recipientNotice.value = 'Número eliminado de los destinatarios activos.'
+    await loadNotificationRecipients()
+  } catch (err) {
+    recipientError.value = err instanceof Error ? err.message : 'No se pudo eliminar el número.'
+  } finally {
+    recipientActionId.value = null
+  }
+}
+
+async function confirmDatabaseAdminRole(): Promise<boolean> {
+  const { data, error } = await supabase.rpc('is_business_admin')
+  return !error && data === true
 }
 
 async function handleSignIn() {
@@ -306,11 +397,11 @@ async function handleSignIn() {
       authError.value = error.message
       return
     }
-    if (!isAuthorizedSession(data.session)) {
+    if (!isAuthorizedSession(data.session) || !(await confirmDatabaseAdminRole())) {
       await supabase.auth.signOut()
       session.value = null
       authError.value =
-        'Acceso denegado: esta cuenta no está autorizada como administrador.'
+        'Acceso denegado: esta cuenta no tiene un rol administrativo activo en la base de datos.'
       return
     }
     session.value = data.session
@@ -431,14 +522,6 @@ async function handleDeletePromo(promo: PromotionItem) {
   }
 }
 
-async function copySqlSnippet() {
-  await navigator.clipboard.writeText(PRODUCTION_SECURITY_SQL)
-  copiedNotice.value = 'SQL copiado al portapapeles.'
-  setTimeout(() => {
-    copiedNotice.value = ''
-  }, 3000)
-}
-
 async function copyPromoBroadcast(promo: PromotionItem) {
   const promoLink = `${bookingPublicUrl.value}?promo=${encodeURIComponent(promo.id)}`
   const datePart = promo.promo_date
@@ -467,7 +550,7 @@ function handleWindowFocus() {
 
 onMounted(async () => {
   const { data } = await supabase.auth.getSession()
-  if (isAuthorizedSession(data.session)) {
+  if (isAuthorizedSession(data.session) && await confirmDatabaseAdminRole()) {
     session.value = data.session
   } else if (data.session) {
     await supabase.auth.signOut()
@@ -527,7 +610,7 @@ onUnmounted(() => {
           <input
             v-model="email"
             type="email"
-            placeholder="belloj565@gmail.com"
+            placeholder="admin@example.com"
             required
           />
         </label>
@@ -592,19 +675,15 @@ onUnmounted(() => {
         <div>
           <strong>⚠️ Activa el blindaje de producción en Supabase (1 paso):</strong>
           <span>
-            Ejecuta el archivo <code>supabase/SQL_PRODUCCION_Y_SEGURIDAD.sql</code>
-            en tu Supabase SQL Editor para blindar los teléfonos de clientes (RLS),
-            activar bloqueo atómico de horarios y habilitar promociones.
+            Ejecuta primero <code>supabase/SQL_PRODUCCION_Y_SEGURIDAD.sql</code> y después
+            <code>supabase/SQL_HARDENING_AND_RECIPIENTS.sql</code> en Supabase SQL Editor.
+            El segundo instala el acceso OTP, los permisos administrativos y la gestión de destinatarios.
           </span>
         </div>
         <div class="toolbar-actions">
-          <button type="button" class="btn-secondary" @click="copySqlSnippet">
-            Copiar SQL rápido
-          </button>
           <button type="button" class="btn-primary" @click="loadOverview()">
             Verificar ahora
           </button>
-          <span v-if="copiedNotice" class="copied-tag">{{ copiedNotice }}</span>
         </div>
       </div>
 
@@ -692,6 +771,14 @@ onUnmounted(() => {
           @click="activeTab = 'promos'"
         >
           📲 WhatsApp y Promos ({{ activePromosList.length }})
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          :class="{ active: activeTab === 'recipients' }"
+          @click="activeTab = 'recipients'; loadNotificationRecipients()"
+        >
+          📱 Destinatarios WhatsApp ({{ notificationRecipients.length }})
         </button>
         <button
           type="button"
@@ -1046,7 +1133,7 @@ onUnmounted(() => {
               <input
                 v-model="demoTargetPhone"
                 type="tel"
-                placeholder="Ej. 7441089706"
+                placeholder="Ej. 5512345678"
               />
             </label>
 
@@ -1108,13 +1195,9 @@ onUnmounted(() => {
             alertas de promociones del día.
           </p>
           <div class="toolbar-actions">
-            <button type="button" class="btn-primary" @click="copySqlSnippet">
-              Copiar SQL
-            </button>
             <button type="button" class="btn-secondary" @click="loadOverview()">
-              Ya lo ejecuté · Verificar
+              Ya ejecuté el script · Verificar
             </button>
-            <span v-if="copiedNotice" class="copied-tag">{{ copiedNotice }}</span>
           </div>
         </div>
 
@@ -1260,6 +1343,68 @@ onUnmounted(() => {
             </div>
           </div>
         </template>
+      </section>
+
+      <section v-else-if="activeTab === 'recipients'" class="tab-panel">
+        <div class="section-row">
+          <div>
+            <h2>Números que reciben avisos de nuevas citas</h2>
+            <p class="muted">Agrega teléfonos de Karen, barberos o encargados. Sólo los números activos y desbloqueados recibirán notificaciones automáticas de nuevas reservaciones mediante WhatsApp Cloud API.</p>
+          </div>
+          <button type="button" class="btn-secondary" @click="loadNotificationRecipients">↻ Actualizar</button>
+        </div>
+
+        <form class="recipient-form" @submit.prevent="handleAddRecipient">
+          <label class="field">
+            <span>Nombre para identificar el número</span>
+            <input v-model="recipientLabel" type="text" maxlength="60" placeholder="Ej. Karen · Administración" required />
+          </label>
+          <label class="field">
+            <span>Número de WhatsApp</span>
+            <input v-model="recipientPhone" type="tel" inputmode="tel" placeholder="Ej. 2311234567 o +522311234567" required />
+          </label>
+          <button type="submit" class="btn-primary" :disabled="recipientSaving">
+            {{ recipientSaving ? 'Guardando...' : '+ Agregar número' }}
+          </button>
+        </form>
+
+        <div v-if="recipientNotice" class="success-box">{{ recipientNotice }}</div>
+        <div v-if="recipientError" class="error-box">
+          {{ recipientError }}
+          <span v-if="recipientError.toLowerCase().includes('notification_recipients')"> Ejecuta <code>supabase/SQL_HARDENING_AND_RECIPIENTS.sql</code> en Supabase y vuelve a cargar.</span>
+        </div>
+
+        <div v-if="notificationRecipients.length === 0 && !recipientError" class="empty-state">
+          Todavía no hay números registrados. Agrega el primer destinatario para recibir avisos de citas.
+        </div>
+
+        <div v-else class="recipient-list">
+          <article v-for="recipient in notificationRecipients" :key="recipient.id" class="recipient-row">
+            <div class="recipient-main">
+              <strong>{{ recipient.label }}</strong>
+              <span>{{ formatPhoneDisplay(recipient.phone) }}</span>
+              <div class="recipient-statuses">
+                <span class="status-chip" :class="recipient.is_blocked ? 'blocked' : recipient.is_active ? 'active' : 'inactive'">
+                  {{ recipient.is_blocked ? 'Bloqueado' : recipient.is_active ? 'Activo' : 'Desactivado' }}
+                </span>
+                <span v-if="recipient.is_active && !recipient.is_blocked" class="muted">Recibe avisos</span>
+                <span v-else class="muted">No recibirá avisos</span>
+              </div>
+            </div>
+            <div class="recipient-actions">
+              <button type="button" class="btn-secondary" :disabled="recipientActionId === recipient.id" @click="handleToggleRecipientBlocked(recipient)">
+                {{ recipient.is_blocked ? 'Desbloquear' : 'Bloquear' }}
+              </button>
+              <button type="button" class="btn-secondary" :disabled="recipientActionId === recipient.id" @click="handleToggleRecipientActive(recipient)">
+                {{ recipient.is_active ? 'Desactivar' : 'Activar' }}
+              </button>
+              <button type="button" class="btn-danger-outline" :disabled="recipientActionId === recipient.id" @click="handleRemoveRecipient(recipient)">
+                Eliminar
+              </button>
+            </div>
+          </article>
+        </div>
+        <p class="privacy-note">Eliminar realiza una baja lógica: el número deja de recibir mensajes, pero se conserva su registro histórico. Si se vuelve a agregar, se creará un registro nuevo.</p>
       </section>
 
       <!-- TAB 3: CLIENTES Y TARJETAS -->
@@ -1696,6 +1841,71 @@ onUnmounted(() => {
 
 .demo-wa-box {
   border-color: rgba(74, 222, 128, 0.35);
+}
+
+.recipient-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0.8rem;
+  align-items: end;
+  padding: 1rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.recipient-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.recipient-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.recipient-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.recipient-main > span {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.recipient-statuses,
+.recipient-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.status-chip {
+  display: inline-flex;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.status-chip.active { background: rgba(74, 222, 128, 0.15); color: #9ff0bd; }
+.status-chip.blocked { background: rgba(217, 56, 41, 0.16); color: #ffc5bf; }
+.status-chip.inactive { background: rgba(170, 170, 170, 0.15); color: var(--text-muted); }
+
+@media (max-width: 640px) {
+  .recipient-actions { width: 100%; }
+  .recipient-actions button { flex: 1 1 auto; }
 }
 
 .demo-wa-grid {
