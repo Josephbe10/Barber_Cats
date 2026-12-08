@@ -93,14 +93,15 @@ export const SHOP_OPEN_HOUR = 10 // 10:00 AM
 export const SHOP_CLOSE_HOUR = 21 // 9:00 PM
 export const DAILY_TOTAL_SLOTS = (SHOP_CLOSE_HOUR - SHOP_OPEN_HOUR) * 2 // 22 turnos de 30 min
 
-// Dirección temporal editable hasta que el negocio confirme la dirección final
+// Coordenadas exactas del local para mapa y navegación.
 export const SHOP_ADDRESS = {
   label: 'Ubicación de The Barber Cats',
-  addressLine: 'Consulta el mapa y abre tu aplicación de navegación preferida.',
-  reference: 'El enlace proporcionado requiere verificación para localizar el pin exacto.',
-  appleMapsUrl: 'https://maps.apple.com/p/n69bMB8BxFJZue',
-  googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=The%20Barber%20Cats',
-  wazeUrl: 'https://www.waze.com/ul?q=The%20Barber%20Cats&navigate=yes',
+  addressLine: '19.815908, -97.359655',
+  reference: 'Abre cómo llegar en tu aplicación de mapas preferida.',
+  appleMapsUrl: 'https://maps.apple.com/?daddr=19.815908,-97.359655',
+  googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&destination=19.815908%2C-97.359655',
+  googleMapsEmbedUrl: 'https://maps.google.com/maps?ll=19.815908,-97.359655&z=16&output=embed',
+  wazeUrl: 'https://www.waze.com/ul?ll=19.815908%2C-97.359655&navigate=yes',
 }
 
 const FALLBACK_SERVICES: ServiceItem[] = [

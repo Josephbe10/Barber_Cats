@@ -726,9 +726,14 @@ onUnmounted(() => {
           <span class="hours-badge">Horario: Lun – Dom · 10:00 AM a 9:00 PM</span>
         </div>
       </div>
-      <div class="location-map" role="status">
-        <strong>Ubicación exacta sin verificar</strong>
-        <p>El enlace compartido no pudo resolverse para mostrar el pin del local. Puedes abrirlo en Apple Maps o buscar The Barber Cats en otro localizador.</p>
+      <div class="location-map">
+        <iframe
+          :src="SHOP_ADDRESS.googleMapsEmbedUrl"
+          title="Mapa de The Barber Cats"
+          loading="lazy"
+          referrerpolicy="no-referrer-when-downgrade"
+          allowfullscreen
+        />
       </div>
     </section>
   </section>
@@ -1488,29 +1493,18 @@ onUnmounted(() => {
 }
 
 .location-map {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 0.5rem;
   min-height: 230px;
-  padding: 1.25rem;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background:
-    linear-gradient(rgba(18, 19, 23, 0.91), rgba(18, 19, 23, 0.91)),
-    repeating-linear-gradient(45deg, transparent 0 22px, rgba(243, 213, 165, 0.08) 22px 23px);
 }
 
-.location-map strong {
-  color: var(--cream);
-}
-
-.location-map p {
-  max-width: 42ch;
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.9rem;
+.location-map iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 230px;
+  border: 0;
 }
 
 .hours-badge {
