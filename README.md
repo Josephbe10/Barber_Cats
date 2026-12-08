@@ -35,9 +35,9 @@ La Edge Function `supabase/functions/send-appointment-reminders/index.ts` revisa
    ```bash
    supabase functions deploy send-appointment-reminders
    ```
-2. En Edge Functions -> Secrets configura `META_WHATSAPP_TOKEN`, `META_PHONE_NUMBER_ID` y, opcionalmente, `REMINDER_TEMPLATE_NAME` (por defecto `recordatorio_cita`).
+2. En Edge Functions -> Secrets configura `META_WHATSAPP_TOKEN`, `META_PHONE_NUMBER_ID`, `WEBHOOK_SHARED_SECRET` y, opcionalmente, `REMINDER_TEMPLATE_NAME` (por defecto `recordatorio_cita`).
 3. Crea y aprueba en WhatsApp Manager la plantilla `recordatorio_cita`, en español `es_MX`, con tres variables en el cuerpo: nombre, servicio y fecha/hora. El texto debe pedir al cliente que confirme su asistencia respondiendo al mensaje.
-4. En Supabase -> Vault -> Secrets crea `barber_supabase_url` y `barber_service_role_key`. Después ejecuta `supabase/SQL_RECORDATORIOS.sql` en SQL Editor para activar el trabajo de pg_cron.
+4. En Supabase -> Vault -> Secrets crea `barber_supabase_url`, `barber_service_role_key` y `barber_webhook_shared_secret` (este último con el mismo valor que `WEBHOOK_SHARED_SECRET`). Después ejecuta `supabase/SQL_RECORDATORIOS.sql` en SQL Editor para activar el trabajo de pg_cron.
 
 La respuesta del cliente no se registra en el panel automáticamente; para eso se necesita configurar también un webhook entrante de WhatsApp Business.
 

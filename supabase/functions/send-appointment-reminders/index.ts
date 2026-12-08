@@ -6,6 +6,7 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const META_WHATSAPP_TOKEN = Deno.env.get("META_WHATSAPP_TOKEN") || "";
 const META_PHONE_NUMBER_ID = Deno.env.get("META_PHONE_NUMBER_ID") || "";
 const REMINDER_TEMPLATE_NAME = Deno.env.get("REMINDER_TEMPLATE_NAME") || "recordatorio_cita";
+const WEBHOOK_SHARED_SECRET = Deno.env.get("WEBHOOK_SHARED_SECRET") || "";
 
 function formatMexicoDateTime(isoString: string): { dateLabel: string; timeLabel: string } {
   const date = new Date(isoString);
@@ -34,9 +35,30 @@ function toMetaPhone(rawPhone: string): string {
   return digits;
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i++) {
+    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return result === 0;
+}
+
 serve(async (req) => {
   if (req.method !== "POST") {
     return Response.json({ ok: false, error: "Método no permitido." }, { status: 405 });
+  }
+
+  if (!WEBHOOK_SHARED_SECRET) {
+    return Response.json(
+      { ok: false, error: "Falta WEBHOOK_SHARED_SECRET en Supabase Secrets." },
+      { status: 500 },
+    );
+  }
+
+  const providedSecret = req.headers.get("x-webhook-secret") || "";
+  if (!timingSafeEqual(providedSecret, WEBHOOK_SHARED_SECRET)) {
+    return Response.json({ ok: false, error: "No autorizado" }, { status: 401 });
   }
 
   if (!META_WHATSAPP_TOKEN || !META_PHONE_NUMBER_ID) {

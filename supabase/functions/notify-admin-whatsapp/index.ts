@@ -7,8 +7,9 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 // Proveedor: "callmebot" (demo gratis con WhatsApp personal) o "meta" (WhatsApp Business API oficial)
 const WHATSAPP_PROVIDER = (Deno.env.get("WHATSAPP_PROVIDER") || "callmebot").toLowerCase();
 
-// Número del administrador (por defecto 5217441089706 — editable en Supabase Secrets cuando cambies al número de la empresa)
-const ADMIN_PHONE = Deno.env.get("ADMIN_PHONE") || "5217441089706";
+// Número del administrador: debe definirse únicamente en Supabase Secrets.
+const ADMIN_PHONE = Deno.env.get("ADMIN_PHONE") || "";
+const WEBHOOK_SHARED_SECRET = Deno.env.get("WEBHOOK_SHARED_SECRET") || "";
 const CALLMEBOT_API_KEY = Deno.env.get("CALLMEBOT_API_KEY") || "";
 
 // Variables para cuando migres al WhatsApp Business oficial de la empresa
@@ -36,10 +37,41 @@ function formatMexicoDateTime(isoString: string): { dateLabel: string; timeLabel
   return { dateLabel, timeLabel };
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i++) {
+    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return result === 0;
+}
+
 serve(async (req) => {
   try {
     if (req.method === "OPTIONS") {
       return new Response("ok", { status: 200 });
+    }
+
+    if (!WEBHOOK_SHARED_SECRET) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "Falta WEBHOOK_SHARED_SECRET en Supabase Secrets." }),
+        { status: 500, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (!ADMIN_PHONE) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "Falta ADMIN_PHONE en Supabase Secrets." }),
+        { status: 500, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    const providedSecret = req.headers.get("x-webhook-secret") || "";
+    if (!timingSafeEqual(providedSecret, WEBHOOK_SHARED_SECRET)) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "No autorizado" }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      );
     }
 
     const payload = await req.json();
