@@ -1,0 +1,142 @@
+:root {
+  /* Paleta extraída del logo oficial The Barber Cats */
+  --bg: #0b0b0e;
+  --surface-1: #121318;
+  --surface-2: #191a21;
+  --surface-3: #22242d;
+  --cream: #f3d5a5;
+  --gold: #e6ba6c;
+  --gold-bright: #f5b800;
+  --red: #d93829;
+  --red-soft: rgba(217, 56, 41, 0.16);
+  --teal: #2b7b91;
+  --teal-soft: rgba(43, 123, 145, 0.2);
+  --border: rgba(243, 213, 165, 0.18);
+  --border-strong: rgba(243, 213, 165, 0.42);
+  --text-strong: #f8f5ee;
+  --text-muted: #a6a39d;
+  --success: #4ade80;
+  --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  color-scheme: dark;
+  font-family: var(--sans);
+  line-height: 1.5;
+  color: var(--text-strong);
+  background-color: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 85% 0%, rgba(217, 56, 41, 0.11), transparent 38%),
+    radial-gradient(circle at 12% 10%, rgba(43, 123, 145, 0.12), transparent 36%),
+    radial-gradient(circle at 50% 100%, rgba(243, 213, 165, 0.08), transparent 45%),
+    var(--bg);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+}
+
+#app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Franja clásica de poste de barbero (rojo, crema, azul petróleo) */
+.barber-pole-bar {
+  height: 5px;
+  width: 100%;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--red) 0px,
+    var(--red) 12px,
+    var(--cream) 12px,
+    var(--cream) 24px,
+    var(--teal) 24px,
+    var(--teal) 36px,
+    var(--cream) 36px,
+    var(--cream) 48px
+  );
+  background-size: 68px 68px;
+  animation: barberSlide 8s linear infinite;
+}
+
+@keyframes barberSlide {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 68px 0;
+  }
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.78rem 1.35rem;
+  border-radius: 12px;
+  border: 1px solid var(--cream);
+  background: linear-gradient(135deg, var(--cream), var(--gold));
+  color: #111216;
+  font-weight: 800;
+  font-size: 0.94rem;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  box-shadow: 0 8px 22px rgba(230, 186, 108, 0.24);
+}
+
+.btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 26px rgba(230, 186, 108, 0.34);
+}
+
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.7rem 1.15rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-strong);
+  font-weight: 600;
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: border-color 0.2s, background-color 0.2s, transform 0.15s;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--cream);
+  background: var(--surface-3);
+}
+
+.btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
