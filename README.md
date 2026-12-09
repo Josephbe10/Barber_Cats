@@ -1,186 +1,539 @@
-# The Barber Cats — Reservaciones, fidelidad y administración
+# THE BARBER CATS
+## Plataforma de reservaciones, fidelidad y administración
 
-Aplicación web de Barber Cats construida con Vue 3, TypeScript, Vite y Supabase. Incluye reservaciones con verificación OTP, panel de administración por rol en base de datos, tarjeta de fidelidad y funciones Edge para avisos operativos por WhatsApp.
+**Stack:** Vue 3 · TypeScript · Vite · Supabase Auth · PostgreSQL/RLS · Supabase Edge Functions · WhatsApp Cloud API · Vercel
 
-> **Importante:** el código del repositorio no activa por sí solo Supabase Auth, las migraciones, las plantillas de Meta ni los cron jobs. No publiques el sistema como producción hasta completar los pasos de esta guía y ejecutar las pruebas de aceptación.
+**Estado:** preparado para pruebas funcionales integradas en un proyecto Supabase de STAGING después de completar la configuración descrita aquí. **No declarar producción hasta terminar la matriz de aceptación y los bloqueadores de seguridad de este documento.**
 
-## 1. Requisitos
+Repositorio: https://github.com/Josephbe10/Barber_Cats  
+Rama de implementación: security/production-readiness-final  
+Pull request: https://github.com/Josephbe10/Barber_Cats/pull/5
 
-- Node.js 22.22 o superior (se recomienda Node 24 LTS).
+---
+
+## 1. Resumen ejecutivo
+
+Barber Cats es una aplicación web para administrar citas, clientes, fidelidad, promociones y avisos internos. El proyecto tiene tres superficies:
+
+1. **Portal del cliente:** catálogo de servicios, disponibilidad, reservación, asistente conversacional web y tarjeta de fidelidad.
+2. **Panel administrativo:** agenda, clientes, ventas, métricas, control de citas, recompensas, promociones y números destinatarios de avisos.
+3. **Servicios de servidor:** Supabase Auth/OTP, PostgreSQL con Row Level Security (RLS), funciones Edge y conexión con WhatsApp Cloud API.
+
+La regla de fidelidad programada es:
+- Quinta visita completada: se desbloquea un facial gratuito.
+- Décima visita completada: se desbloquea un corte gratuito y el contador inicia un nuevo ciclo.
+- El administrador debe registrar la cita como completada para acreditar el sello.
+- El canje requiere autorización administrativa y queda registrado en el historial.
+
+Los servicios de ejemplo incluidos en el esquema inicial reflejan los precios comunicados para Barber Cats:
+- Corte Caballero: $150 MXN.
+- Promo Jueves Estudiantes: $100 MXN.
+
+Ambos se crean con una duración inicial de 30 minutos. Confirma la duración y el catálogo real antes de abrir el sistema al negocio.
+
+## 2. Resultado de la auditoría del código
+
+### Correcciones aplicadas en la rama de implementación
+
+| Área | Hallazgo | Solución aplicada |
+|---|---|---|
+| Esquema de base de datos | El repositorio no incluía un script inicial para crear las tablas principales en un proyecto Supabase nuevo. | Se añadió SQL_00_ESQUEMA_BASE.sql con tablas, relaciones, índices y servicios de ejemplo. |
+| SQL de producción | Dos funciones tenían delimitadores de bloque mal formados. | Se corrigió la apertura de los bloques PL/pgSQL a delimitadores $$ consistentes. |
+| Reserva durante migración | La primera migración dejaba una RPC de reserva con permiso anónimo antes de instalar el hardening OTP. | La RPC intermedia queda revocada; la migración siguiente crea la versión OTP y concede ejecución sólo a authenticated. |
+| Reservación sin titularidad | Una reserva podía depender de una validación de interfaz. | La RPC final compara el teléfono de la cita con el teléfono confirmado de la sesión Supabase. |
+| Consultas por teléfono | Conocer un número no debe permitir consultar tarjeta o cancelar una cita. | Se utilizan sesiones OTP y RPC que deriva la identidad del teléfono desde auth.uid(). |
+| Disponibilidad | Un error de Supabase podía producir horarios que parecían libres. | La interfaz falla de forma cerrada: no presenta horarios reservables ante error de consulta. |
+| Empalmes | Dos solicitudes simultáneas podían competir por el mismo espacio. | La RPC comprueba intervalos y usa bloqueo transaccional antes de insertar la cita. |
+| Fidelidad | Era necesario evitar acreditaciones repetidas o canjes no autorizados. | La acreditación y el canje se realizan con RPC transaccionales y rol administrativo. También se impide completar anticipadamente una cita futura. |
+| Administrador | Un correo fijo en el frontend complicaba el cambio de responsable y no debía ser la autoridad real. | El acceso se decide mediante business_admins e is_business_admin(), no por una variable VITE_ADMIN_EMAIL. |
+| Consentimientos | Marketing y recordatorios no deben considerarse el mismo permiso. | Se registran por separado; ambos están desactivados por defecto y se solicitan explícitamente. |
+| Destinatarios WhatsApp | Se necesitaba agregar, bloquear y retirar números sin recompilar. | Se administra notification_recipients desde el panel, con baja lógica e historial. |
+| Envío Meta | Una URL de administrador antigua podía usarse silenciosamente como destino. | ADMIN_PANEL_URL ahora es obligatoria y debe ser HTTPS válido. |
+| Conectividad externa | Una petición a Meta podía tardar demasiado. | Se añadieron límites de tiempo a las solicitudes salientes. |
+| Simulaciones | No existía una prueba automatizada práctica de reservas concurrentes. | Se añadió un simulador con OTP real, prueba anónima y escenarios de contención y horarios diferentes. |
+| CI | El simulador debía revisarse sin ejecutar reservas reales. | GitHub Actions comprueba su sintaxis, además del build y el tipado de Edge Functions. |
+
+### Qué significa la aprobación de CI
+
+Un CI aprobado confirma que:
+- npm puede instalar las dependencias bloqueadas.
+- TypeScript/Vue compila.
+- Vite produce el build.
+- Deno revisa las dos Edge Functions.
+- El archivo del simulador tiene sintaxis válida.
+
+**No** confirma que tus credenciales de Supabase funcionen, que las migraciones se ejecuten en una base real, que el proveedor SMS entregue OTP, que Meta acepte las plantillas ni que los mensajes lleguen a los teléfonos. Esas pruebas deben hacerse en STAGING.
+
+## 3. Alcance funcional real
+
+### Reservaciones
+El cliente selecciona servicio, fecha y hora. La disponibilidad se calcula a partir de intervalos ocupados obtenidos mediante una RPC que no expone nombre, teléfono ni identificador de cliente. Para reservar, el cliente verifica su teléfono por SMS. La RPC valida nuevamente la sesión, el teléfono, el servicio, el precio, la duración, el horario y los empalmes.
+
+### Asistente conversacional
+BookingChatbot.vue es un chatbot que vive dentro del sitio web. Puede guiar al usuario por el flujo de reservación y utiliza el mismo OTP y RPC que el formulario visual.
+
+**No es un bot de mensajes entrantes de WhatsApp.** Para tener un bot dentro de WhatsApp será necesario desarrollar y configurar un webhook de mensajes entrantes, la lógica conversacional y la respuesta mediante Cloud API.
+
+### Tarjeta digital
+El cliente entra a /tarjeta, solicita un código SMS y consulta únicamente su ficha asociada al teléfono verificado. Puede consultar sus sellos, recompensas, historial y citas próximas. También puede cancelar una cita propia futura.
+
+### Panel
+El administrador entra en /admin con una cuenta de Supabase Auth. La cuenta debe tener un registro activo en public.business_admins. La autorización no depende de ocultar enlaces ni de un correo escrito en el frontend: RLS y las funciones de servidor deciden qué operaciones puede ejecutar.
+
+### Promociones
+El panel permite crear, activar, desactivar y eliminar promociones que aparecen en la web. También prepara un enlace y texto para difusión manual.
+
+**No existe actualmente una cola de campañas promocionales masivas automatizadas por WhatsApp Cloud API.** El mensaje preparado debe revisarse y enviarse manualmente desde WhatsApp.
+
+### Comunicación automática
+Hay dos flujos salientes distintos:
+- Aviso de una nueva reservación a los destinatarios internos activos.
+- Recordatorio operativo al cliente que aceptó esa comunicación para esa cita.
+
+La notificación de nueva cita se dirige al administrador, no confirma automáticamente la reservación al cliente. Esa confirmación automática al cliente todavía no está implementada.
+
+---
+
+## 4. Arquitectura y seguridad
+
+### Componentes
+- Frontend: Vue 3, TypeScript, Vue Router y Vite.
+- Autenticación: Supabase Auth con contraseña para administrador y OTP SMS para cliente.
+- Base de datos: PostgreSQL gestionado por Supabase.
+- Autorización: RLS y funciones SQL SECURITY DEFINER con search_path controlado.
+- Automatización: Supabase Edge Functions.
+- Mensajería: WhatsApp Cloud API de Meta.
+- Hosting: Vercel o un hosting estático compatible con fallback a index.html.
+
+### Acceso por rol
+- Los clientes autenticados por OTP pueden consultar sus datos, no los de otras personas.
+- Los usuarios con registro activo en business_admins pueden operar el panel.
+- Los visitantes anónimos pueden consultar catálogo y sólo los intervalos ocupados necesarios para elegir horario.
+- Los visitantes anónimos no deben poder crear citas, consultar tarjetas ni cancelar citas.
+
+### Secretos
+Nunca publiques:
+- SUPABASE_SERVICE_ROLE_KEY.
+- META_WHATSAPP_TOKEN.
+- WEBHOOK_SHARED_SECRET.
+- Contraseñas de administrador.
+- Tokens de sesión de clientes.
+
+La clave anon/publishable de Supabase es una clave pública del cliente, pero no reemplaza RLS. Todo secreto de privilegio vive en Supabase Edge Function Secrets o Vault, nunca en variables VITE_*.
+
+---
+
+## 5. Requisitos e instalación local
+
+Requisitos:
+- Node.js 22.22 o superior; se recomienda Node 24.
 - npm.
-- Cuenta de Supabase.
-- Cuenta de Meta Business y un número habilitado para WhatsApp Business Platform si se usarán mensajes automáticos.
-- Supabase CLI para desplegar Edge Functions y gestionar secretos.
+- Cuenta Supabase.
+- Supabase CLI para desplegar Edge Functions.
+- Proveedor SMS habilitado en Supabase Auth.
+- Cuenta Meta Business y WhatsApp Business Platform si se usarán notificaciones automáticas.
 
-## 2. Instalar y ejecutar localmente
+Instalación:
 
-```bash
+~~~bash
 npm ci
 cp .env.example .env
-# Edita .env con los valores públicos de tu proyecto Supabase
+~~~
+
+Configura en .env:
+- VITE_SUPABASE_URL
+- VITE_SUPABASE_ANON_KEY
+- BARBER_STAGING_PROJECT_REF para el simulador.
+
+Inicia el entorno local:
+
+~~~bash
 npm run dev
-```
+~~~
 
-Para compilar: `npm run build`. El archivo `.env` está ignorado por Git. No guardes nunca `service_role`, tokens de Meta, secretos de webhook ni credenciales privadas en variables `VITE_*`: Vite las incorpora al bundle público.
+Compila:
 
-Variables del frontend:
+~~~bash
+npm run build
+~~~
 
-| Variable | Uso |
-|---|---|
-| `VITE_SUPABASE_URL` | URL pública del proyecto Supabase. |
-| `VITE_SUPABASE_ANON_KEY` | Clave anon/publishable del proyecto. |
+Verifica la sintaxis del simulador:
 
+~~~bash
+npm run check:simulator
+~~~
 
-## 3. Preparar Supabase (orden obligatorio)
+El archivo .env debe permanecer fuera de Git. El archivo .env.example sólo contiene nombres de variables y placeholders seguros.
+
+---
+
+## 6. Crear un proyecto Supabase nuevo
+
+Para una instalación completamente nueva, ejecuta los archivos en este orden:
 
 1. Crea el proyecto Supabase.
-2. En **Authentication → Users**, crea la cuenta del administrador de Barber Cats. Usa una cuenta dedicada al negocio, no una cuenta de desarrollo personal.
-3. Abre `supabase/SQL_PRODUCCION_Y_SEGURIDAD.sql`, cambia el correo `admin@example.com` en sus políticas provisionales por el correo real del administrador y ejecuta el archivo completo en **SQL Editor**.
-4. Abre `supabase/SQL_HARDENING_AND_RECIPIENTS.sql`. En la sección **BOOTSTRAP**, cambia `admin@example.com` por el mismo correo de la cuenta que ya creaste en Supabase Auth. Ejecuta el archivo completo.
-5. Verifica el registro del administrador con `select u.email, ba.role, ba.is_active from public.business_admins ba join auth.users u on u.id = ba.user_id;`. Después inicia sesión en `/admin`; el panel comprueba `is_business_admin()` con la sesión real.
-6. En **Authentication → Providers**, habilita Phone y configura un proveedor SMS válido. El portal de fidelidad y el flujo de reservación envían un código OTP por SMS. La consulta de la tarjeta, la cancelación y la creación de citas sólo se permiten después de verificar el teléfono. Configura límites de envío, CAPTCHA/anti-abuso y las políticas de expiración de OTP de acuerdo con tu proyecto.
-7. Confirma que el horario operativo almacenado en el SQL (10:00–21:00, `America/Mexico_City`) y los servicios/precios de `public.services` coincidan con los acuerdos de Barber Cats. El servidor valida el precio y la duración desde esa tabla.
+2. En Authentication → Users, crea el primer usuario administrador.
+3. Ejecuta supabase/SQL_00_ESQUEMA_BASE.sql.
+4. Abre supabase/SQL_PRODUCCION_Y_SEGURIDAD.sql, sustituye admin@example.com por el correo del primer administrador y ejecuta el archivo.
+5. Abre supabase/SQL_HARDENING_AND_RECIPIENTS.sql, sustituye su placeholder admin@example.com por el mismo correo de Auth y ejecuta el archivo completo.
+6. Habilita Authentication → Providers → Phone y configura el proveedor SMS.
+7. Configura límites de envío OTP y protecciones antiabuso.
+8. Comprueba nombres, precios, duraciones y horarios del catálogo.
 
-La migración `SQL_HARDENING_AND_RECIPIENTS.sql` hace lo siguiente:
+### Función de cada script
 
-- Sustituye las consultas públicas de clientes por acceso con sesión telefónica verificada mediante OTP.
-- Elimina las RPC antiguas `lookup_customer_public` y `cancel_appointment_by_phone`, que confiaban sólo en un teléfono escrito.
-- Exige que las citas públicas se creen mediante `create_public_booking`; si falta el RPC, el frontend falla de forma segura.
-- Serializa reservas y valida intervalos para evitar que se solapen.
-- Completa una cita y acredita su sello en una sola transacción.
-- Canjea premios mediante RPC autorizado para administradores.
-- Registra consentimiento de marketing sólo cuando el cliente autenticado y verificado lo cambia desde su tarjeta digital. Reservar una cita no suscribe a promociones.
-- Registra por separado el consentimiento opcional y por cita para recibir recordatorios operativos por WhatsApp; los recordatorios sólo se envían a citas con esa casilla aceptada.
-- Crea `notification_recipients` para administrar varios números de avisos de nuevas citas y `whatsapp_notification_logs` para registrar intentos.
-- Restringe las tablas con RLS y el rol `business_admins`.
+| Archivo | Función |
+|---|---|
+| SQL_00_ESQUEMA_BASE.sql | Crea servicios, clientes, citas, tarjetas e historial para una base vacía. Inserta dos servicios iniciales. |
+| SQL_PRODUCCION_Y_SEGURIDAD.sql | Índices anti-empalmes, validaciones, RPC de disponibilidad, reglas iniciales y RLS. Deja temporalmente bloqueada la RPC intermedia de reserva. |
+| SQL_HARDENING_AND_RECIPIENTS.sql | Instala reserva OTP, acceso privado a tarjeta/cancelaciones, roles, recompensas, consentimiento y destinatarios internos. |
+| SQL_RECORDATORIOS.sql | Configura cron para recordar citas cuando esté habilitada la mensajería y Vault. |
+| SQL_LIMPIAR_SIMULACIONES.sql | Elimina únicamente registros de prueba con prefijo reservado, sólo en STAGING. |
 
-**Atención a datos existentes:** la migración se detiene si detecta teléfonos duplicados una vez normalizados o más de una tarjeta de fidelidad por cliente. Resuelve esos duplicados antes de volver a ejecutarla; no borres registros a ciegas.
+No omitas el tercer paso de seguridad. Si sólo ejecutas SQL_PRODUCCION_Y_SEGURIDAD.sql, las reservas quedan bloqueadas intencionalmente hasta instalar la versión OTP del siguiente script.
 
-## 4. Desplegar funciones de WhatsApp
+### Si ya tienes datos en Supabase
 
-Las Edge Functions se ejecutan en el servidor. No coloques sus secretos en `.env` del frontend. Configura estos secretos desde Supabase Dashboard → Edge Functions → Secrets o con `supabase secrets set`:
+No ejecutes SQL_00_ESQUEMA_BASE.sql a ciegas en una base existente. Primero:
+1. Haz respaldo.
+2. Verifica que existan las tablas y columnas esperadas.
+3. Comprueba duplicados de teléfonos y tarjetas.
+4. Revisa restricciones y llaves foráneas.
+5. Ajusta una migración incremental para esa instancia.
+
+El script de esquema base está pensado para una base nueva. CREATE TABLE IF NOT EXISTS no transforma automáticamente un modelo previo personalizado.
+
+### Bootstrap del administrador
+
+El primer correo debe coincidir en Auth y en los dos scripts que contienen el placeholder. Después verifica:
+
+~~~sql
+select u.email, ba.role, ba.is_active
+from public.business_admins ba
+join auth.users u on u.id = ba.user_id;
+~~~
+
+La función is_business_admin() debe devolver true para la cuenta administradora.
+
+---
+
+## 7. Transferir el administrador temporal a Karen
+
+Hay tres configuraciones independientes:
+
+1. **Cuenta del panel:** usuario de Supabase Auth con correo y contraseña, autorizado en business_admins.
+2. **Destinatarios internos:** números en notification_recipients que reciben avisos de nuevas citas.
+3. **Remitente de WhatsApp:** número registrado en Meta, definido mediante META_PHONE_NUMBER_ID y META_WHATSAPP_TOKEN.
+
+### Procedimiento
+1. Crea el usuario de Karen en Supabase Auth.
+2. Inserta su UUID y correo en public.business_admins con role='owner' e is_active=true. Hazlo desde SQL Editor con una cuenta autorizada.
+3. Verifica que Karen pueda iniciar sesión y que is_business_admin() devuelva true.
+4. Agrega su teléfono en /admin → Destinatarios WhatsApp si debe recibir avisos.
+5. Comprueba un aviso real en STAGING.
+6. Cuando Karen confirme el acceso, desactiva tu usuario temporal con is_active=false si ya no debe administrar el negocio.
+7. Conserva tu acceso de soporte sólo si lo acuerdan explícitamente.
+
+### Cambiar el número remitente
+Cuando Barber Cats registre su número definitivo en Meta:
+- Completa el alta/verificación del número en WhatsApp Business Platform.
+- Actualiza META_PHONE_NUMBER_ID y META_WHATSAPP_TOKEN en Supabase Edge Function Secrets.
+- Comprueba las plantillas y un envío de prueba.
+- No es necesario recompilar el frontend para cambiar el remitente de la Cloud API.
+
+El número temporal que recibe avisos no es necesariamente el remitente. Se administra por separado.
+
+---
+
+## 8. WhatsApp Cloud API: avisos de nuevas reservaciones
+
+Configura en Supabase → Edge Functions → Secrets:
 
 | Secreto | Uso |
 |---|---|
-| `META_WHATSAPP_TOKEN` | Token de acceso de WhatsApp Cloud API. |
-| `META_PHONE_NUMBER_ID` | ID del número remitente de WhatsApp Business. |
-| `WEBHOOK_SHARED_SECRET` | Secreto aleatorio compartido para autenticar el webhook de base de datos. |
-| `META_GRAPH_API_VERSION` | Versión Graph API compatible con tu app de Meta; actualmente el código usa `v27.0` por defecto. |
-| `META_NEW_APPOINTMENT_TEMPLATE` | Plantilla aprobada para aviso de nueva cita; por defecto `nueva_reserva`. |
-| `REMINDER_TEMPLATE_NAME` | Plantilla aprobada de recordatorio; por defecto `recordatorio_cita`. |
-| `ADMIN_PANEL_URL` | URL pública del panel, por ejemplo `https://tu-dominio.com/admin`. |
+| META_WHATSAPP_TOKEN | Token de acceso de WhatsApp Cloud API. |
+| META_PHONE_NUMBER_ID | ID del número remitente de Meta. |
+| META_GRAPH_API_VERSION | Versión Graph API; el código usa v27.0 por defecto. |
+| META_NEW_APPOINTMENT_TEMPLATE | Nombre de la plantilla aprobada; por defecto nueva_reserva. |
+| ADMIN_PANEL_URL | URL HTTPS real del panel; ahora es obligatoria. |
+| WEBHOOK_SHARED_SECRET | Secreto aleatorio largo compartido con el webhook. |
 
-`SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` son variables de entorno proporcionadas por Supabase a las Edge Functions. Nunca las copies al frontend.
+SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY son variables servidor administradas por Supabase. No las pongas en el frontend.
 
-Despliega las funciones:
+Despliegue:
 
-```bash
+~~~bash
 supabase functions deploy notify-admin-whatsapp --no-verify-jwt
+~~~
+
+La función se despliega con --no-verify-jwt porque autentica el webhook mediante x-webhook-secret. No omitas la comprobación de ese secreto ni lo publiques.
+
+En Database → Webhooks configura:
+- Tabla appointments.
+- Evento INSERT.
+- URL de la función notify-admin-whatsapp.
+- Content-Type: application/json.
+- x-webhook-secret: mismo valor de WEBHOOK_SHARED_SECRET.
+
+### Plantilla nueva_reserva
+Debe estar aprobada en Meta WhatsApp Manager, idioma es_MX, con cuatro variables de cuerpo en este orden:
+1. Nombre del cliente.
+2. Fecha y hora.
+3. Servicio y precio.
+4. URL del panel.
+
+Sólo se notifican destinatarios activos, no bloqueados y con deleted_at nulo. Cada combinación de cita y destinatario se registra en whatsapp_notification_logs para reducir duplicados.
+
+Una respuesta aceptada por Meta no asegura que el destinatario haya leído el mensaje. Si Meta aceptó el envío pero falló la actualización de la bitácora, puede quedar incertidumbre sobre si un reintento duplicaría el mensaje; verifica el estado del proveedor antes de reintentar.
+
+La versión Graph API v27.0 es la versión más reciente que Meta muestra al 9 de diciembre de 2026. Revisa el changelog oficial antes de futuras actualizaciones:
+https://developers.facebook.com/docs/graph-api/changelog/
+
+---
+
+## 9. Administración de destinatarios internos
+
+Desde /admin → Destinatarios WhatsApp:
+- Agregar un número y su etiqueta.
+- Activar o desactivar.
+- Bloquear o desbloquear.
+- Eliminar mediante baja lógica.
+- Registrar nuevamente el número después de darlo de baja.
+
+La baja lógica evita nuevas notificaciones y conserva la referencia histórica. No bloquea al contacto dentro de la aplicación WhatsApp.
+
+Los números se almacenan normalizados. La función acepta números mexicanos y números internacionales con formato E.164 de 11 a 15 dígitos.
+
+---
+
+## 10. Recordatorios automáticos a clientes
+
+El recordatorio operativo es independiente del consentimiento comercial. El cliente puede aceptar de forma opcional recibir un recordatorio para una cita concreta; la casilla viene desmarcada por defecto.
+
+La función sólo procesa citas:
+- Confirmadas.
+- Dentro de la ventana aproximada de una hora.
+- Con whatsapp_service_opt_in=true.
+- Con reminder_sent=false.
+
+Configura:
+- META_WHATSAPP_TOKEN.
+- META_PHONE_NUMBER_ID.
+- META_GRAPH_API_VERSION.
+- REMINDER_TEMPLATE_NAME (por defecto recordatorio_cita).
+- WEBHOOK_SHARED_SECRET.
+
+Despliega:
+
+~~~bash
 supabase functions deploy send-appointment-reminders
-```
+~~~
 
-`notify-admin-whatsapp` comprueba `x-webhook-secret`, por eso se despliega con `--no-verify-jwt`; la función valida el secreto propio antes de procesar datos. En **Database → Webhooks**, crea un webhook para `appointments`, evento `INSERT`, apuntando a `/functions/v1/notify-admin-whatsapp`. Incluye `Content-Type: application/json` y `x-webhook-secret: <mismo valor de WEBHOOK_SHARED_SECRET>`. No publiques el secreto en capturas, logs o repositorios.
+Esta función conserva la verificación JWT estándar de Supabase. El cron envía el encabezado Authorization con la service_role key tomada de Vault y el secreto compartido en x-webhook-secret.
 
-### Plantillas requeridas en WhatsApp Manager
+En Supabase Vault crea:
+- barber_supabase_url.
+- barber_service_role_key.
+- barber_webhook_shared_secret.
 
-Crea y espera la aprobación de estas plantillas en idioma `es_MX`:
+El último valor debe coincidir exactamente con WEBHOOK_SHARED_SECRET de Edge Functions.
 
-- `nueva_reserva`: cuatro variables de cuerpo, en este orden: nombre del cliente, fecha/hora, servicio y precio, URL del panel administrativo.
-- `recordatorio_cita`: tres variables de cuerpo, en este orden: nombre del cliente, servicio, fecha/hora.
+Ejecuta supabase/SQL_RECORDATORIOS.sql. Requiere pg_cron, pg_net y Vault disponibles en el proyecto/plan. Comprueba que exista el job barber-appointment-reminders en cron.job y revisa los logs de la función.
 
-Los nombres, idioma y cantidad/orden de variables deben coincidir exactamente con lo configurado en Meta. La API puede rechazar mensajes si la plantilla o parámetros no coinciden.
+### Plantilla recordatorio_cita
+Debe estar aprobada en idioma es_MX con tres variables:
+1. Nombre del cliente.
+2. Servicio.
+3. Fecha y hora.
 
-## 5. Administrar varios teléfonos destinatarios
+La función consulta y reclama la cita para reducir duplicados. Aun así existe una pequeña carrera distribuida si la cita se cancela después de la última comprobación del estado y antes del envío a Meta; concilia esos casos mediante logs.
 
-Después de ejecutar la migración y entrar como administradora, abre el panel → **Destinatarios WhatsApp**. Allí puedes:
+---
 
-- Agregar un número con una etiqueta, por ejemplo “Karen — Administración”.
-- Bloquear/desbloquear temporalmente un destinatario.
-- Activar/desactivar un destinatario.
-- Eliminarlo mediante baja lógica; deja de recibir notificaciones y conserva la referencia histórica del registro.
-- Volver a registrar posteriormente el mismo número: la restricción única sólo aplica a los registros no eliminados.
+## 11. Promociones: qué está y qué no está implementado
 
-Sólo los destinatarios activos, no bloqueados y no eliminados reciben los avisos de nuevas reservaciones. La función manda la notificación de una reserva a cada destinatario de esta lista. El bloqueo aquí significa **dejar de enviarle avisos desde Barber Cats**, no bloquear al número dentro de WhatsApp.
+Implementado:
+- Crear, activar, desactivar y eliminar promociones.
+- Mostrar promociones activas en la web de clientes.
+- Preparar texto y enlace para compartir manualmente por WhatsApp.
+- Administrar consentimiento comercial desde la tarjeta OTP.
 
-## 6. Recordatorios automáticos a clientes
+No implementado:
+- Campañas masivas automáticas por WhatsApp Cloud API.
+- Segmentación de audiencias.
+- Cola de envíos, reintentos y bitácora de campañas.
+- Gestión de opt-out comercial entrante por webhook.
+- Chatbot de conversaciones entrantes de WhatsApp.
 
-El recordatorio es una comunicación operativa de la cita y no depende del consentimiento para promociones. La función busca citas confirmadas que comienzan dentro de la ventana de una hora y que tienen `whatsapp_service_opt_in = true`, reclama cada cita para evitar ejecuciones concurrentes y marca el envío tras la aceptación del proveedor. El cliente acepta este recordatorio de forma separada y opcional al reservar, tanto en el formulario como en el chatbot web. La reserva no activa este consentimiento por defecto; el cliente debe marcar expresamente la casilla opcional del formulario.
+No suscribas a un cliente a promociones por el simple hecho de reservar. El consentimiento comercial debe ser explícito, registrado y revocable. La promoción de estudiantes comprueba que el día sea jueves, pero no verifica digitalmente una credencial escolar; el personal debe comprobarla en el local.
 
-Para programarla:
+---
 
-1. En Supabase → Vault → Secrets registra `barber_supabase_url`, `barber_service_role_key` y `barber_webhook_shared_secret`.
-2. El valor de `barber_webhook_shared_secret` debe ser exactamente el mismo que `WEBHOOK_SHARED_SECRET` de Edge Functions.
-3. Ejecuta `supabase/SQL_RECORDATORIOS.sql` en SQL Editor. Requiere que estén disponibles `pg_cron`, `pg_net` y Vault en el plan/proyecto.
-4. Revisa en `cron.job` que exista `barber-appointment-reminders` y comprueba los logs de la función.
+## 12. Simular reservas de varias personas en STAGING
 
-## 7. Alcance real de promociones
+Se añadió scripts/simulate-reservations.mjs. El simulador no usa service_role: solicita OTP SMS a cada participante, verifica los códigos y usa las sesiones resultantes para probar la RPC como lo haría un cliente.
 
-El panel permite publicar promociones en el sitio y generar enlaces/mensajes de WhatsApp para difusión manual. **Este repositorio todavía no contiene un envío masivo automatizado de campañas promocionales por WhatsApp Cloud API.** Esa función debe desarrollarse por separado con consentimiento registrado, plantillas de marketing aprobadas, bajas/opt-out, segmentación, límites de Meta, control de costos y bitácora de entregas. No confundas los avisos operativos de nuevas citas con campañas comerciales.
+### Configuración
+En el archivo .env local define:
+- VITE_SUPABASE_URL: URL del proyecto de STAGING.
+- VITE_SUPABASE_ANON_KEY: clave pública del mismo proyecto.
+- BARBER_STAGING_PROJECT_REF: project ref de ese proyecto.
 
-## 8. Desplegar el frontend
+El simulador verifica que el host sea exactamente REF.supabase.co. Aun así, confirma cuidadosamente que sea STAGING y no producción.
 
-Puedes desplegar el sitio en Vercel u otro hosting estático compatible. En el proveedor configura estas variables en el entorno Production:
+### Escenario 1: contención por el mismo horario
 
-- `VITE_SUPABASE_URL`
-- `VITE_SUPABASE_ANON_KEY`
-- La cuenta administrativa autorizada en `business_admins` (no se configura mediante variables `VITE_*`).
+~~~bash
+npm run simulate:reservas
+~~~
 
-Ejecuta el build y confirma que la ruta `/admin` carga correctamente. Las reglas de RLS son la protección real; ocultar una pestaña en el frontend no sustituye los permisos de base de datos.
+Todos los clientes intentan reservar el mismo servicio y horario en paralelo. Resultado esperado:
+- Exactamente una solicitud obtiene la reserva.
+- Las demás son rechazadas por el bloqueo/validación de empalmes.
+- La consulta posterior de disponibilidad refleja la reserva ganadora.
 
-## 9. Comprobaciones antes de abrir al público
+### Escenario 2: horas diferentes
 
-- [ ] Se ejecutaron las dos migraciones SQL en el orden indicado.
-- [ ] Existe una cuenta administrativa y `is_business_admin()` devuelve `true` para ella.
-- [ ] Una cuenta normal no puede entrar al panel ni consultar datos de clientes de otros.
-- [ ] Una persona no puede consultar tarjeta o cancelar cita sólo conociendo un número.
-- [ ] El OTP funciona con un teléfono de prueba y el proveedor SMS está configurado.
-- [ ] El booking RPC rechaza intervalos superpuestos incluso con dos solicitudes concurrentes.
-- [ ] Se integró CAPTCHA/Turnstile verificado por servidor y se limitó el abuso del RPC público antes de difundir la URL.
-- [ ] El cliente no queda suscrito a marketing por el mero hecho de reservar.
-- [ ] El consentimiento para recordatorios de WhatsApp es opcional, separado y está desmarcado por defecto; las citas sin consentimiento no reciben recordatorios.
-- [ ] En la tarjeta OTP puede activar y retirar el consentimiento de promociones.
-- [ ] La quinta visita desbloquea facial y la décima desbloquea corte, exactamente una vez por cita completada.
-- [ ] El canje del premio sólo se permite a administradores autorizados.
-- [ ] Dos destinatarios activos reciben el aviso de una nueva cita; un destinatario bloqueado/eliminado no lo recibe.
-- [ ] Los mensajes de WhatsApp usan plantillas aprobadas y los números están en formato internacional válido.
-- [ ] El recordatorio no se envía a una cita cancelada y no requiere consentimiento de marketing.
-- [ ] Se probó recuperación ante falla de SMS, Meta, Supabase y hosting.
-- [ ] No hay `.env`, tokens, service-role keys ni credenciales dentro del repositorio o del bundle público.
-- [ ] Se revisaron copias de seguridad y recuperación de Supabase.
+~~~bash
+npm run simulate:reservas -- --distinct
+~~~
 
-## 10. Limitaciones conocidas
+Cada cliente solicita un intervalo distinto del mismo día. Resultado esperado: todas las reservas válidas se guardan.
 
-- La autenticación OTP depende del proveedor SMS y de la configuración/rate limits de Supabase Auth.
-- WhatsApp Cloud API requiere una cuenta Meta correctamente configurada, número habilitado, token válido y plantillas aprobadas.
-- Los envíos externos pueden ser aceptados por Meta y fallar después en la entrega; revisa logs y estado de mensajes, no sólo la respuesta de la API.
-- La reservación pública todavía no valida un CAPTCHA/Turnstile en el servidor ni tiene un límite de frecuencia por IP. Antes de difundir el enlace públicamente, integra verificación anti-bots en una Edge Function y revoca el acceso anónimo directo al RPC de reservación, o coloca una protección equivalente en una capa de confianza.
-- La agenda de esta versión trabaja con un único calendario de servicio. Si Barber Cats agrega varios barberos atendiendo simultáneamente, debe ampliarse la asignación de recursos y las reglas de disponibilidad.
-- Los horarios actuales están configurados de 10:00 a 21:00; confirma con Karen que coincidan con la operación real.
-- La eliminación de destinatarios es lógica, no una destrucción física de los registros históricos.
+### Qué hace el simulador
+1. Comprueba el host de STAGING.
+2. Exige escribir SIMULAR EN STAGING.
+3. Pide de 2 a 10 teléfonos de prueba diferentes.
+4. Envía OTP SMS y solicita cada código.
+5. Lee los servicios activos y la disponibilidad.
+6. Rechaza si el horario ya está ocupado.
+7. Prueba que una reserva anónima sea rechazada.
+8. Ejecuta las solicitudes concurrentes.
+9. Verifica que la disponibilidad muestre las citas aceptadas.
 
-## 8. Diferencia entre administrador, destinatario y número remitente
+Usa sólo teléfonos de prueba que controles o cuyos titulares acepten participar. El proveedor SMS puede generar cargos. El simulador crea usuarios Auth y deja citas/clientes de prueba en STAGING. No ejecuta limpieza automática.
 
-Son tres configuraciones independientes:
+### Limpiar simulaciones
+1. Revisa los registros cuyos nombres comiencen con SIMULACION BARBER CATS.
+2. Confirma que estás conectado a STAGING.
+3. Ejecuta supabase/SQL_LIMPIAR_SIMULACIONES.sql.
+4. Si deseas eliminar también los usuarios de Auth creados para la prueba, hazlo por separado desde Supabase Authentication → Users después de confirmar que son cuentas de prueba.
 
-1. **Cuenta que entra al panel:** usuario de Supabase Auth (correo y contraseña) autorizado por la tabla `public.business_admins`. El frontend consulta `is_business_admin()`; no depende de un correo fijo en `VITE_*`.
-2. **Destinatarios de avisos internos:** números registrados en `public.notification_recipients`. Son las personas que reciben avisos de nuevas citas. Puedes registrar tu número temporal ahora y agregar el de Karen posteriormente. Desde el panel se puede bloquear, desactivar o eliminar lógicamente un número sin recompilar el sitio.
-3. **Número remitente de WhatsApp Business:** el número registrado en Meta, representado por `META_PHONE_NUMBER_ID` y `META_WHATSAPP_TOKEN` en Supabase Edge Function Secrets. Cuando Barber Cats use su número definitivo, habilítalo en Meta y sustituye los secretos; no cambies el remitente editando la lista de destinatarios.
+El SQL de limpieza elimina eventos, citas, tarjetas y clientes con ese prefijo. Nunca uses ese prefijo en clientes reales.
 
-### Transferir el panel a Karen
+---
 
-1. Crea la cuenta de Karen en Supabase Auth.
-2. Inserta su usuario en `public.business_admins` con rol `owner` y `is_active=true`.
-3. Verifica que Karen pueda iniciar sesión y que `is_business_admin()` devuelva `true`.
-4. Desactiva tu usuario temporal (`is_active=false`) cuando termine la transición. Conserva tu propio acceso sólo si acuerdan que seguirás dando soporte.
-5. Cambiar el usuario de administración no cambia el número remitente de Meta ni los teléfonos destinatarios; son configuraciones independientes.
+## 13. Matriz de aceptación antes de producción
 
-No guardes tokens de Meta, la clave `service_role` ni contraseñas en GitHub o en variables `VITE_*`. Los secretos de WhatsApp viven únicamente en Supabase Edge Function Secrets.
+| Prueba | Resultado requerido |
+|---|---|
+| Catálogo con sesión anónima | Servicios activos visibles. |
+| Disponibilidad normal | Se muestran los intervalos realmente libres. |
+| Error de RPC de disponibilidad | No se muestran horarios como reservables. |
+| Reservar sin OTP | Rechazo en interfaz y servidor. |
+| Reservar con OTP y teléfono coincidente | Cita confirmada. |
+| OTP de teléfono distinto al de la reserva | Rechazo. |
+| Reserva anónima con clave pública | Rechazo. |
+| Varias personas al mismo horario | Sólo una cita creada. |
+| Varias personas en horas distintas | Todas las citas válidas creadas. |
+| Consultar tarjeta sólo con teléfono | Rechazo; se requiere OTP. |
+| Cancelar cita de otro cliente | Rechazo. |
+| Cancelar cita propia futura | Éxito. |
+| Completar una cita futura | Rechazo. |
+| Completar una cita dos veces | Segundo intento rechazado. |
+| Quinta visita completada | Facial desbloqueado. |
+| Décima visita completada | Corte gratis desbloqueado y contador reiniciado. |
+| Canje como cliente | Rechazo. |
+| Canje como admin | Canje registrado una sola vez. |
+| Dos destinatarios activos | Ambos reciben aviso. |
+| Destinatario bloqueado/eliminado | No recibe avisos nuevos. |
+| Cliente sin consentimiento de recordatorio | No recibe recordatorio. |
+| Cliente sin consentimiento de marketing | No recibe promociones comerciales. |
+| Meta sin token o plantilla aprobada | Error controlado y visible en logs. |
+| Admin desactivado | RLS deniega las operaciones administrativas. |
 
-## 9. Alcance real de la mensajería
+Prueba también:
+- OTP incorrecto, expirado y reenvío.
+- Servicio de 60/90 minutos y empalme parcial.
+- Cancelación mientras el recordatorio está en ejecución.
+- Supabase, SMS, Meta y hosting temporalmente fuera de servicio.
+- Navegación móvil, escritorio y conexión lenta.
+- Cambio de admin temporal a Karen.
 
-- `BookingChatbot.vue` es un asistente conversacional **dentro de la página web**; no es un bot que recibe mensajes entrantes de WhatsApp.
-- Los avisos de nuevas reservaciones al administrador y los recordatorios operativos al cliente son automatizaciones salientes distintas.
-- La sección de promociones permite publicar promociones y preparar/copiar un enlace y mensaje para difusión manual. **No existe todavía una cola de campañas masivas automatizadas** por WhatsApp. Para ofrecerla hacen falta una función de campañas, consentimiento comercial registrado, plantillas de marketing aprobadas, bajas/opt-out, límites de Meta, control de costos y bitácora.
-- La promoción del jueves valida el día, pero la condición de estudiante debe verificarse en la barbería.
-- Antes de producción configura CAPTCHA/protección anti-abuso y límites de envío OTP en Supabase Auth. Ejecuta las pruebas de aceptación en staging.
+---
 
+## 14. Riesgos y bloqueadores que siguen abiertos
+
+### Bloqueadores antes de producción
+1. **CAPTCHA y límites de abuso:** OTP comprueba el teléfono, pero el sistema aún requiere CAPTCHA/Turnstile verificado en servidor y limitación de frecuencia para frenar bots y abuso de SMS/reservas.
+2. **Migraciones reales:** los SQL deben ejecutarse y probarse en STAGING. El CI no ejecuta migraciones en Supabase.
+3. **OTP real:** comprobar entrega SMS, expiración, reenvío y límites del proveedor.
+4. **WhatsApp real:** comprobar número remitente, token, permisos WABA, plantillas y entrega a teléfonos de prueba.
+5. **Catálogo y horarios:** confirmar duración, precios, horarios y días de cierre con Karen.
+6. **Agenda de un calendario:** la versión actual considera un único calendario de atención. Si existen varios barberos atendiendo simultáneamente, se requiere un modelo por recurso/barbero.
+7. **Respaldos y recuperación:** configurar backup y procedimiento de recuperación del proyecto Supabase.
+
+### Límites de funcionalidad
+- No hay campañas promocionales masivas automáticas.
+- No hay chatbot entrante de WhatsApp.
+- No hay confirmación automática al cliente por WhatsApp al crear la cita; el aviso automático actual se dirige al administrador.
+- La promoción de jueves limita el día, pero la credencial de estudiante se valida presencialmente.
+- Los envíos externos dependen de Meta, sus plantillas, tokens, calidad del número y disponibilidad.
+- Una respuesta HTTP aceptada por Meta no implica necesariamente que el destinatario haya leído el mensaje.
+
+---
+
+## 15. Privacidad y archivos de entrega
+
+- No subas .env, claves service_role, tokens de Meta, contraseñas ni tokens de sesión a GitHub.
+- Comparte .env.example, no un .env real.
+- Si un token privilegiado se compartió accidentalmente, rótalo inmediatamente.
+- Usa datos ficticios y teléfonos de prueba en STAGING.
+- Restringe accesos de Supabase, Meta y Vercel a quienes administran el negocio.
+
+**Advertencia sobre paquetes anteriores:** el archivo barber-cats-final-completo.zip entregado durante el desarrollo contenía un .env con identificadores de administrador de frontend. No compartas ese ZIP como versión final. El repositorio actual no debe incluir .env; genera un nuevo paquete desde la rama revisada y comprueba su contenido antes de enviarlo.
+
+---
+
+## 16. Despliegue y CI
+
+Variables en Vercel:
+- VITE_SUPABASE_URL.
+- VITE_SUPABASE_ANON_KEY.
+
+vercel.json configura el fallback de rutas SPA y encabezados básicos de seguridad. Confirma que /reservar, /tarjeta y /admin abren directamente.
+
+GitHub Actions comprueba:
+- npm ci.
+- npm run build: vue-tsc y Vite.
+- node --check del simulador.
+- deno check de notify-admin-whatsapp y send-appointment-reminders.
+
+El CI verde no sustituye pruebas en STAGING ni verificación de Meta.
+
+---
+
+## 17. Procedimiento de entrega
+
+1. Revisar el pull request de implementación antes de fusionarlo.
+2. Ejecutar las migraciones en STAGING en el orden indicado.
+3. Activar Phone Auth y comprobar OTP.
+4. Desplegar las Edge Functions y configurar secretos.
+5. Configurar webhook de citas y cron de recordatorios si se utilizarán.
+6. Ejecutar los dos escenarios del simulador.
+7. Completar la matriz de aceptación y guardar evidencias sin datos personales.
+8. Crear la cuenta de Karen y validar su rol antes de desactivar el acceso temporal.
+9. Registrar el remitente definitivo de WhatsApp Business cuando Karen lo proporcione.
+10. Desplegar producción sólo cuando todos los bloqueadores estén cerrados.
+
+**No hagas merge ni despliegue por el solo hecho de que CI esté verde.** La compilación, la base de datos, OTP y la mensajería externa requieren comprobaciones distintas.
+
+---
+
+## 18. Referencias oficiales
+
+- Supabase Phone Auth / OTP: https://supabase.com/docs/guides/auth/phone-login
+- Supabase Row Level Security: https://supabase.com/docs/guides/database/postgres/row-level-security
+- Supabase Edge Functions: https://supabase.com/docs/guides/functions
+- Meta Graph API changelog: https://developers.facebook.com/docs/graph-api/changelog/
+- Meta WhatsApp Cloud API: https://developers.facebook.com/docs/whatsapp/cloud-api
