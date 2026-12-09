@@ -9,7 +9,7 @@ const META_TOKEN = env("META_WHATSAPP_TOKEN");
 const PHONE_NUMBER_ID = env("META_PHONE_NUMBER_ID");
 const GRAPH_VERSION = env("META_GRAPH_API_VERSION") || "v27.0";
 const TEMPLATE_NAME = env("META_NEW_APPOINTMENT_TEMPLATE") || "nueva_reserva";
-const PANEL_URL = env("ADMIN_PANEL_URL") || "https://the-barber-cats.vercel.app/admin";
+const PANEL_URL = env("ADMIN_PANEL_URL");
 
 function response(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -28,6 +28,7 @@ function metaPhone(raw: string): string {
   if (d.length === 10) return "52" + d;
   if (d.length === 12 && d.startsWith("52")) return d;
   if (d.length === 13 && d.startsWith("521")) return "52" + d.slice(3);
+  if (d.length >= 11 && d.length <= 15) return d;
   throw new Error("Teléfono destinatario inválido.");
 }
 function dateTime(iso: string) {
@@ -41,8 +42,13 @@ function dateTime(iso: string) {
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { status: 204 });
   if (req.method !== "POST") return response({ ok: false, error: "Método no permitido." }, 405);
-  if (!SUPABASE_URL || !SERVICE_ROLE_KEY || !SHARED_SECRET || !META_TOKEN || !PHONE_NUMBER_ID) {
-    return response({ ok: false, error: "Faltan secretos de servidor o configuración de WhatsApp Cloud API." }, 503);
+  if (!SUPABASE_URL || !SERVICE_ROLE_KEY || !SHARED_SECRET || !META_TOKEN || !PHONE_NUMBER_ID || !PANEL_URL) {
+    return response({ ok: false, error: "Faltan secretos, ADMIN_PANEL_URL o configuración de WhatsApp Cloud API." }, 503);
+  }
+  try {
+    if (new URL(PANEL_URL).protocol !== "https:") throw new Error("ADMIN_PANEL_URL debe usar HTTPS.");
+  } catch {
+    return response({ ok: false, error: "ADMIN_PANEL_URL debe ser una URL HTTPS válida." }, 503);
   }
   if (!safeEqual(req.headers.get("x-webhook-secret") ?? "", SHARED_SECRET)) {
     return response({ ok: false, error: "No autorizado." }, 401);
@@ -115,6 +121,7 @@ serve(async (req) => {
         const res = await fetch(endpoint, {
           method: "POST",
           headers: { Authorization: "Bearer " + META_TOKEN, "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
             messaging_product: "whatsapp",
             to: metaPhone(recipient.phone),

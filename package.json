@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "simulate:reservas": "node --env-file-if-exists=.env scripts/simulate-reservations.mjs",
+    "check:simulator": "node --check scripts/simulate-reservations.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

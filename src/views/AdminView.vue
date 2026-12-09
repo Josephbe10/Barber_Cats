@@ -533,7 +533,7 @@ async function copyPromoBroadcast(promo: PromotionItem) {
   const msg = `🔥 *${promo.title}* en The Barber Cats 🐱💈\n${promo.message}${pricePart}${datePart}\nAgenda aquí: ${promoLink}`
   await navigator.clipboard.writeText(msg)
   feedbackMsg.value =
-    'Mensaje de difusión con enlace promocional copiado para pegar en WhatsApp.'
+    'Mensaje de difusión copiado. Pégalo y envíalo manualmente desde WhatsApp.'
 }
 
 function statusText(status: string): string {
@@ -1120,11 +1120,11 @@ onUnmounted(() => {
         <div class="demo-wa-box">
           <div class="section-row">
             <div>
-              <h3>📲 Enviar WhatsApp a cualquier número (Clientes / Demo)</h3>
+              <h3>📲 Preparar mensaje de WhatsApp (envío manual)</h3>
               <p class="muted">
                 Escribe cualquier número a 10 dígitos (ej. el tuyo
                 un número de prueba o el de un cliente durante tu demostración)
-                y prepara un mensaje de confirmación, promoción o estado de sellos.
+                y abre WhatsApp con un mensaje preparado. Revísalo y pulsa Enviar directamente en WhatsApp.
               </p>
             </div>
           </div>

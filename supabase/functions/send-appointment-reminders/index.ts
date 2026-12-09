@@ -86,6 +86,7 @@ serve(async (req) => {
         const res = await fetch(endpoint, {
           method: "POST",
           headers: { Authorization: "Bearer " + META_TOKEN, "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
             messaging_product: "whatsapp",
             to: metaPhone(customer.phone),
