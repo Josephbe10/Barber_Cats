@@ -16,7 +16,7 @@ const CALLMEBOT_API_KEY = Deno.env.get("CALLMEBOT_API_KEY") || "";
 const META_WHATSAPP_TOKEN = Deno.env.get("META_WHATSAPP_TOKEN") || "";
 const META_PHONE_NUMBER_ID = Deno.env.get("META_PHONE_NUMBER_ID") || "";
 const META_TEMPLATE_NAME = Deno.env.get("META_TEMPLATE_NAME") || "nueva_reserva";
-const ADMIN_PANEL_URL = Deno.env.get("ADMIN_PANEL_URL") || "https://the-barber-cats.vercel.app/admin";
+const ADMIN_PANEL_URL = Deno.env.get("ADMIN_PANEL_URL") || "https://barber-cats.vercel.app/admin";
 
 function formatMexicoDateTime(isoString: string): { dateLabel: string; timeLabel: string } {
   const dt = new Date(isoString);
