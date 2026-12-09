@@ -527,7 +527,7 @@ onUnmounted(() => {
           <input
             v-model="email"
             type="email"
-            placeholder="belloj565@gmail.com"
+            autocomplete="username"
             required
           />
         </label>
@@ -537,7 +537,7 @@ onUnmounted(() => {
           <input
             v-model="password"
             type="password"
-            placeholder="••••••••"
+            autocomplete="current-password"
             required
           />
         </label>
@@ -549,9 +549,9 @@ onUnmounted(() => {
         </button>
 
         <div class="auth-tip">
-          <strong>Seguridad activa:</strong> Solo la cuenta autorizada
-          <code>{{ ADMIN_EMAIL }}</code> puede acceder a este panel y modificar
-          citas, ingresos y promociones.
+          <strong>Seguridad activa:</strong> Solo la cuenta administradora
+          autorizada puede acceder a este panel y modificar citas, ingresos y
+          promociones.
         </div>
       </form>
     </div>
