@@ -1,13 +1,13 @@
 import { supabase } from '../lib/supabase'
 
-export const ADMIN_EMAIL = (
-  import.meta.env.VITE_ADMIN_EMAIL || 'belloj565@gmail.com'
-)
+// Sin valores personales de respaldo: deben definirse en el entorno de despliegue.
+// VITE_* queda visible en el bundle; la autorización real sigue siendo RLS en Supabase.
+export const ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || '')
   .trim()
   .toLowerCase()
 
 export const ADMIN_DEMO_PHONE = (
-  import.meta.env.VITE_ADMIN_WHATSAPP || '7441089706'
+  import.meta.env.VITE_ADMIN_WHATSAPP || ''
 ).trim()
 
 export const BUSINESS_TIMEZONE = 'America/Mexico_City'
@@ -390,35 +390,19 @@ export async function fetchServices(): Promise<ServiceItem[]> {
 export async function fetchAppointmentsByDate(
   dateStr: string
 ): Promise<Array<{ start_at: string; end_at: string; status: string }>> {
-  // 1. Intentar primero mediante el RPC seguro (no expone datos personales de clientes)
+  // Solo RPC: nunca leer appointments directamente desde un cliente público.
   const { data: rpcData, error: rpcError } = await supabase.rpc(
     'get_booked_slots',
     { p_date: dateStr }
   )
 
-  if (!rpcError && Array.isArray(rpcData)) {
-    return rpcData as Array<{ start_at: string; end_at: string; status: string }>
+  if (rpcError || !Array.isArray(rpcData)) {
+    throw new Error(
+      'No se pudieron consultar los horarios de forma segura. Inténtalo de nuevo.'
+    )
   }
 
-  // 2. Respaldo si aún no se ejecuta SQL_PRODUCCION_Y_SEGURIDAD.sql
-  const dayStartIso = buildMexicoIso(dateStr, '00:00')
-  const dayEndIso = new Date(
-    new Date(dayStartIso).getTime() + 24 * 3600_000 - 1
-  ).toISOString()
-
-  const { data, error } = await supabase
-    .from('appointments')
-    .select('start_at, end_at, status')
-    .gte('start_at', dayStartIso)
-    .lte('start_at', dayEndIso)
-    .neq('status', 'cancelled')
-    .order('start_at', { ascending: true })
-
-  if (error) {
-    throw new Error(`No se pudieron consultar los horarios: ${error.message}`)
-  }
-
-  return (data ?? []) as Array<{ start_at: string; end_at: string; status: string }>
+  return rpcData as Array<{ start_at: string; end_at: string; status: string }>
 }
 
 export function subscribeToAppointmentsChanges(onChange: () => void): () => void {
@@ -490,71 +474,6 @@ export function subscribeToPromotionsChanges(onChange: () => void): () => void {
   }
 }
 
-export interface CustomerRecognition {
-  customer: Customer
-  loyalty: LoyaltyAccount | null
-  upcomingAppointments: Appointment[]
-}
-
-export async function lookupCustomerByPhone(
-  rawPhone: string
-): Promise<CustomerRecognition | null> {
-  const cleanPhone = normalizePhone(rawPhone)
-  if (!isValidPhone(cleanPhone)) return null
-
-  // 1. Intentar RPC público seguro
-  const { data: rpcRes, error: rpcErr } = await supabase.rpc(
-    'lookup_customer_public',
-    { p_phone: cleanPhone }
-  )
-
-  if (!rpcErr && rpcRes && typeof rpcRes === 'object') {
-    const payload = rpcRes as {
-      found?: boolean
-      customer?: Customer
-      loyalty?: LoyaltyAccount | null
-      upcomingAppointments?: Appointment[]
-    }
-    if (!payload.found || !payload.customer) return null
-    return {
-      customer: payload.customer,
-      loyalty: payload.loyalty ?? null,
-      upcomingAppointments: payload.upcomingAppointments ?? [],
-    }
-  }
-
-  // 2. Respaldo directo
-  const { data: customer, error } = await supabase
-    .from('customers')
-    .select('*')
-    .eq('phone', cleanPhone)
-    .maybeSingle()
-
-  if (error || !customer) return null
-
-  const [{ data: loyalty }, { data: upcoming }] = await Promise.all([
-    supabase
-      .from('loyalty_accounts')
-      .select('*')
-      .eq('customer_id', customer.id)
-      .maybeSingle(),
-    supabase
-      .from('appointments')
-      .select('*, service:services(id, name, price, duration_minutes, active)')
-      .eq('customer_id', customer.id)
-      .eq('status', 'confirmed')
-      .gte('start_at', new Date(Date.now() - 30 * 60_000).toISOString())
-      .order('start_at', { ascending: true })
-      .limit(5),
-  ])
-
-  return {
-    customer: customer as Customer,
-    loyalty: (loyalty as LoyaltyAccount | null) ?? null,
-    upcomingAppointments: (upcoming ?? []) as Appointment[],
-  }
-}
-
 export interface CreateBookingPayload {
   fullName: string
   phone: string
@@ -567,9 +486,12 @@ export interface CreateBookingPayload {
 }
 
 export interface BookingResult {
-  appointment: Appointment
-  customer: Customer
-  loyalty: LoyaltyAccount | null
+  appointment: Pick<
+    Appointment,
+    'id' | 'service_id' | 'start_at' | 'end_at' | 'status' | 'final_price'
+  >
+  customer: Pick<Customer, 'full_name' | 'phone'>
+  loyalty: null
   isReturningCustomer: boolean
 }
 
@@ -593,16 +515,10 @@ export async function createBooking(
   }
 
   const startAtIso = buildMexicoIso(payload.dateStr, payload.timeValue)
-  const startAtMs = new Date(startAtIso).getTime()
-  const endAtIso = new Date(
-    startAtMs + payload.service.duration_minutes * 60_000
-  ).toISOString()
-
-  if (startAtMs <= Date.now()) {
+  if (new Date(startAtIso).getTime() <= Date.now()) {
     throw new Error('Ese horario ya pasó. Elige una hora futura disponible.')
   }
 
-  // Resolver service_id real en Supabase
   let serviceId = payload.service.id
   if (serviceId.startsWith('fallback-')) {
     const realServices = await fetchServices()
@@ -615,7 +531,8 @@ export async function createBooking(
     serviceId = matched.id
   }
 
-  // 1. Intentar primero mediante el RPC atómico seguro (previene manipulación de precios y race conditions)
+  // Única vía de escritura pública: RPC validado en servidor.
+  // Si falta o falla, se falla cerrado; no hay respaldo directo a tablas.
   const { data: rpcData, error: rpcError } = await supabase.rpc(
     'create_public_booking',
     {
@@ -623,280 +540,23 @@ export async function createBooking(
       p_phone: cleanPhone,
       p_service_id: serviceId,
       p_start_at: startAtIso,
-      p_marketing_opt_in: payload.marketingOptIn ?? true,
+      p_marketing_opt_in: payload.marketingOptIn ?? false,
       p_promo_id: payload.promoId ?? null,
     }
   )
 
-  if (!rpcError && rpcData && typeof rpcData === 'object') {
-    const result = rpcData as BookingResult
-    if (result.appointment && result.customer) {
-      return result
-    }
-  }
-
-  // Si el RPC devolvió un error de validación de negocio, propagarlo directo al usuario
-  if (
-    rpcError &&
-    !rpcError.message.includes('Could not find the function') &&
-    rpcError.code !== 'PGRST202'
-  ) {
+  if (rpcError) {
     throw new Error(rpcError.message)
   }
-
-  // 2. Respaldo si aún no se ejecuta SQL_PRODUCCION_Y_SEGURIDAD.sql
-  const existingSameDay = await fetchAppointmentsByDate(payload.dateStr)
-  const endAtMs = new Date(endAtIso).getTime()
-  const conflict = existingSameDay.some((appt) => {
-    const aStart = new Date(appt.start_at).getTime()
-    const aEnd = new Date(appt.end_at).getTime()
-    return startAtMs < aEnd && endAtMs > aStart
-  })
-
-  if (conflict) {
-    throw new Error(
-      'Ese horario acaba de ser reservado. Por favor elige otro horario disponible.'
-    )
+  if (!rpcData || typeof rpcData !== 'object') {
+    throw new Error('No se pudo confirmar la reservación. Inténtalo de nuevo.')
   }
 
-  const { data: existingCustomer, error: findCustomerError } = await supabase
-    .from('customers')
-    .select('*')
-    .eq('phone', cleanPhone)
-    .maybeSingle()
-
-  if (findCustomerError) {
-    throw new Error(`Error al buscar cliente: ${findCustomerError.message}`)
+  const result = rpcData as BookingResult
+  if (!result.appointment || !result.customer) {
+    throw new Error('No se pudo confirmar la reservación. Inténtalo de nuevo.')
   }
-
-  const isReturningCustomer = Boolean(existingCustomer)
-  let customer = existingCustomer as Customer | null
-
-  if (!customer) {
-    const { data: createdCustomer, error: createCustomerError } = await supabase
-      .from('customers')
-      .insert({
-        full_name: cleanName,
-        phone: cleanPhone,
-        marketing_opt_in: payload.marketingOptIn ?? true,
-      })
-      .select('*')
-      .single()
-
-    if (createCustomerError || !createdCustomer) {
-      throw new Error(
-        `No se pudo registrar el cliente: ${createCustomerError?.message ?? 'error desconocido'}`
-      )
-    }
-    customer = createdCustomer as Customer
-  } else if (
-    customer.full_name !== cleanName ||
-    customer.marketing_opt_in !== (payload.marketingOptIn ?? customer.marketing_opt_in)
-  ) {
-    await supabase
-      .from('customers')
-      .update({
-        full_name: cleanName,
-        marketing_opt_in: payload.marketingOptIn ?? customer.marketing_opt_in,
-      })
-      .eq('id', customer.id)
-    customer = {
-      ...customer,
-      full_name: cleanName,
-      marketing_opt_in: payload.marketingOptIn ?? customer.marketing_opt_in,
-    }
-  }
-
-  let { data: loyalty } = await supabase
-    .from('loyalty_accounts')
-    .select('*')
-    .eq('customer_id', customer.id)
-    .maybeSingle()
-
-  if (!loyalty) {
-    const { data: createdLoyalty } = await supabase
-      .from('loyalty_accounts')
-      .insert({
-        customer_id: customer.id,
-        visits_count: 0,
-      })
-      .select('*')
-      .single()
-    loyalty = createdLoyalty
-  }
-
-  const finalPrice =
-    typeof payload.promoPriceOverride === 'number' && payload.promoPriceOverride >= 0
-      ? payload.promoPriceOverride
-      : payload.service.price
-
-  const { data: appointment, error: apptError } = await supabase
-    .from('appointments')
-    .insert({
-      customer_id: customer.id,
-      service_id: serviceId,
-      start_at: startAtIso,
-      end_at: endAtIso,
-      status: 'confirmed',
-      final_price: finalPrice,
-      reminder_sent: false,
-    })
-    .select('*')
-    .single()
-
-  if (apptError || !appointment) {
-    if (apptError?.code === '23505') {
-      throw new Error(
-        'Ese horario ya fue reservado por otra persona. Elige otro horario disponible.'
-      )
-    }
-    throw new Error(
-      `No se pudo guardar la cita: ${apptError?.message ?? 'error desconocido'}`
-    )
-  }
-
-  return {
-    appointment: appointment as Appointment,
-    customer,
-    loyalty: (loyalty as LoyaltyAccount | null) ?? null,
-    isReturningCustomer,
-  }
-}
-
-export async function cancelCustomerAppointment(
-  appointmentId: string,
-  rawPhone: string
-): Promise<void> {
-  const cleanPhone = normalizePhone(rawPhone)
-  if (!isValidPhone(cleanPhone)) {
-    throw new Error('Se requiere tu número de teléfono para cancelar esta cita.')
-  }
-
-  // 1. Intentar RPC seguro
-  const { error: rpcErr } = await supabase.rpc('cancel_appointment_by_phone', {
-    p_appointment_id: appointmentId,
-    p_phone: cleanPhone,
-  })
-
-  if (!rpcErr) return
-
-  if (
-    !rpcErr.message.includes('Could not find the function') &&
-    rpcErr.code !== 'PGRST202'
-  ) {
-    throw new Error(rpcErr.message)
-  }
-
-  // 2. Respaldo directo
-  const { data: customer } = await supabase
-    .from('customers')
-    .select('id')
-    .eq('phone', cleanPhone)
-    .maybeSingle()
-
-  if (!customer) {
-    throw new Error('No se encontró una cuenta con ese teléfono.')
-  }
-
-  const { data: updated, error } = await supabase
-    .from('appointments')
-    .update({ status: 'cancelled' })
-    .eq('id', appointmentId)
-    .eq('customer_id', customer.id)
-    .eq('status', 'confirmed')
-    .select('id')
-
-  if (error) {
-    throw new Error(`No se pudo cancelar la cita: ${error.message}`)
-  }
-  if (!updated || updated.length === 0) {
-    throw new Error('Solo el titular de la cita o administración puede cancelarla.')
-  }
-}
-
-export interface CustomerLoyaltyBundle {
-  customer: Customer | null
-  loyalty: LoyaltyAccount | null
-  events: LoyaltyEvent[]
-  upcomingAppointments: Appointment[]
-}
-
-export async function fetchCustomerLoyaltyByPhone(
-  rawPhone: string
-): Promise<CustomerLoyaltyBundle> {
-  const cleanPhone = normalizePhone(rawPhone)
-  if (!cleanPhone) {
-    return { customer: null, loyalty: null, events: [], upcomingAppointments: [] }
-  }
-
-  // 1. Intentar RPC seguro
-  const { data: rpcRes, error: rpcErr } = await supabase.rpc(
-    'lookup_customer_public',
-    { p_phone: cleanPhone }
-  )
-
-  if (!rpcErr && rpcRes && typeof rpcRes === 'object') {
-    const payload = rpcRes as {
-      found?: boolean
-      customer?: Customer | null
-      loyalty?: LoyaltyAccount | null
-      events?: LoyaltyEvent[]
-      upcomingAppointments?: Appointment[]
-    }
-    if (!payload.found || !payload.customer) {
-      return { customer: null, loyalty: null, events: [], upcomingAppointments: [] }
-    }
-    return {
-      customer: payload.customer,
-      loyalty: payload.loyalty ?? null,
-      events: payload.events ?? [],
-      upcomingAppointments: payload.upcomingAppointments ?? [],
-    }
-  }
-
-  // 2. Respaldo directo
-  const { data: customer, error: custErr } = await supabase
-    .from('customers')
-    .select('*')
-    .eq('phone', cleanPhone)
-    .maybeSingle()
-
-  if (custErr) {
-    throw new Error(`No se pudo consultar el cliente: ${custErr.message}`)
-  }
-
-  if (!customer) {
-    return { customer: null, loyalty: null, events: [], upcomingAppointments: [] }
-  }
-
-  const [{ data: loyalty }, { data: events }, { data: appts }] = await Promise.all([
-    supabase
-      .from('loyalty_accounts')
-      .select('*')
-      .eq('customer_id', customer.id)
-      .maybeSingle(),
-    supabase
-      .from('loyalty_events')
-      .select('*')
-      .eq('customer_id', customer.id)
-      .order('created_at', { ascending: false })
-      .limit(15),
-    supabase
-      .from('appointments')
-      .select('*, service:services(id, name, price, duration_minutes, active)')
-      .eq('customer_id', customer.id)
-      .neq('status', 'cancelled')
-      .gte('start_at', new Date(Date.now() - 2 * 3600_000).toISOString())
-      .order('start_at', { ascending: true })
-      .limit(5),
-  ])
-
-  return {
-    customer: customer as Customer,
-    loyalty: (loyalty as LoyaltyAccount | null) ?? null,
-    events: (events ?? []) as LoyaltyEvent[],
-    upcomingAppointments: (appts ?? []) as Appointment[],
-  }
+  return result
 }
 
 /* ==================== WHATSAPP HELPERS ==================== */
