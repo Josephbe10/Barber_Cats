@@ -15,11 +15,9 @@ import {
   isDateThursday,
   isThursdayService,
   isValidPhone,
-  lookupCustomerByPhone,
   SHOP_ADDRESS,
   subscribeToAppointmentsChanges,
   type BookingResult,
-  type CustomerRecognition,
   type DateOption,
   type PromotionItem,
   type ServiceItem,
@@ -46,9 +44,7 @@ const selectedTimeValue = ref<string>('')
 
 const fullName = ref('')
 const phone = ref('')
-const marketingOptIn = ref(true)
-const recognizedCustomer = ref<CustomerRecognition | null>(null)
-const checkingPhone = ref(false)
+const marketingOptIn = ref(false)
 
 const activePromos = ref<PromotionItem[]>([])
 const appliedPromoId = ref<string>('')
@@ -58,7 +54,6 @@ const submitError = ref('')
 const confirmedBooking = ref<BookingResult | null>(null)
 
 let unsubscribeRealtime: (() => void) | null = null
-let phoneLookupTimer: ReturnType<typeof setTimeout> | null = null
 
 const selectedService = computed(
   () =>
@@ -249,30 +244,8 @@ function resetForNewBooking() {
 }
 
 function goToLoyalty() {
-  const tel = confirmedBooking.value?.customer.phone ?? ''
-  void router.push({ path: '/tarjeta', query: tel ? { tel } : undefined })
+  void router.push({ path: '/tarjeta' })
 }
-
-watch(phone, (newVal) => {
-  if (phoneLookupTimer) clearTimeout(phoneLookupTimer)
-  recognizedCustomer.value = null
-  if (!isValidPhone(newVal)) return
-
-  phoneLookupTimer = setTimeout(async () => {
-    checkingPhone.value = true
-    try {
-      const match = await lookupCustomerByPhone(newVal)
-      if (match) {
-        recognizedCustomer.value = match
-        if (!fullName.value.trim()) {
-          fullName.value = match.customer.full_name
-        }
-      }
-    } finally {
-      checkingPhone.value = false
-    }
-  }, 300)
-})
 
 watch(selectedDate, (newDate) => {
   void loadDayAvailability(newDate)
@@ -321,7 +294,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unsubscribeRealtime?.()
-  if (phoneLookupTimer) clearTimeout(phoneLookupTimer)
 })
 </script>
 
@@ -659,20 +631,6 @@ onUnmounted(() => {
                   required
                 />
               </label>
-
-              <div v-if="checkingPhone" class="recognition-note">
-                Buscando tu historial de cliente...
-              </div>
-              <div v-else-if="recognizedCustomer" class="recognition-box">
-                <strong>
-                  ¡Qué gusto verte de nuevo, {{ recognizedCustomer.customer.full_name }}!
-                </strong>
-                <span>
-                  Gracias por regresar a The Barber Cats 🐱💈 · Llevas
-                  <strong>{{ recognizedCustomer.loyalty?.visits_count ?? 0 }}/10</strong>
-                  sellos.
-                </span>
-              </div>
 
               <label class="field">
                 <span>Nombre completo</span>

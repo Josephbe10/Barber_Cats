@@ -12,11 +12,9 @@ import {
   isDateThursday,
   isThursdayService,
   isValidPhone,
-  lookupCustomerByPhone,
   normalizePhone,
   subscribeToAppointmentsChanges,
   type BookingResult,
-  type CustomerRecognition,
   type DateOption,
   type ServiceItem,
   type TimeSlot,
@@ -60,7 +58,6 @@ const selectedDate = ref<string>('')
 const selectedSlot = ref<TimeSlot | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
-const recognizedCustomer = ref<CustomerRecognition | null>(null)
 
 const daySlots = ref<TimeSlot[]>([])
 const loadingSlots = ref(false)
@@ -148,7 +145,6 @@ async function initChat() {
   selectedSlot.value = null
   customerName.value = ''
   customerPhone.value = ''
-  recognizedCustomer.value = null
   daySlots.value = []
   bookingResult.value = null
   step.value = 'service'
@@ -333,23 +329,6 @@ async function handleSendText() {
       return
     }
     customerPhone.value = normalizePhone(raw)
-    const found = await lookupCustomerByPhone(customerPhone.value)
-    if (found) {
-      recognizedCustomer.value = found
-      customerName.value = found.customer.full_name
-      const visits = found.loyalty?.visits_count ?? 0
-      const rewardNote = found.loyalty?.free_cut_reward_available
-        ? ' ¡Además tienes un Corte Gratis desbloqueado!'
-        : found.loyalty?.facial_reward_available
-          ? ' ¡Además tienes un Facial Gratis desbloqueado!'
-          : ''
-      step.value = 'confirm'
-      await pushBotMessage(
-        `¡Qué gusto verte de nuevo, ${found.customer.full_name}! Gracias por regresar a The Barber Cats 🐱💈 Actualmente llevas ${visits}/10 sellos.${rewardNote} Revisa y confirma tu cita:`
-      )
-      return
-    }
-
     step.value = 'name'
     await pushBotMessage(
       '¡Bienvenido a The Barber Cats! Es un gusto atenderte. ¿Cuál es tu nombre completo para registrarte?'
@@ -474,7 +453,7 @@ async function confirmBookingFromBot() {
       service: selectedService.value,
       dateStr: selectedDate.value,
       timeValue: selectedSlot.value.value,
-      marketingOptIn: true,
+      marketingOptIn: false,
     })
     bookingResult.value = result
     step.value = 'done'
@@ -501,9 +480,8 @@ async function confirmBookingFromBot() {
 
 function goToLoyaltyCard() {
   if (!bookingResult.value) return
-  const tel = bookingResult.value.customer.phone
   emit('close')
-  void router.push({ path: '/tarjeta', query: { tel } })
+  void router.push({ path: '/tarjeta' })
 }
 
 watch(

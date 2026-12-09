@@ -1,86 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
 import LoyaltyCard from '../components/LoyaltyCard.vue'
-import {
-  cancelCustomerAppointment,
-  fetchCustomerLoyaltyByPhone,
-  formatDateTimeShort,
-  isValidPhone,
-  SHOP_ADDRESS,
-  type CustomerLoyaltyBundle,
-} from '../services/barberService'
-
-const route = useRoute()
-
-const phoneQuery = ref('')
-const loading = ref(false)
-const cancellingId = ref<string | null>(null)
-const errorMsg = ref('')
-const actionNotice = ref('')
-const hasSearched = ref(false)
-const bundle = ref<CustomerLoyaltyBundle>({
-  customer: null,
-  loyalty: null,
-  events: [],
-  upcomingAppointments: [],
-})
-
-async function searchCard() {
-  errorMsg.value = ''
-  actionNotice.value = ''
-  if (!isValidPhone(phoneQuery.value)) {
-    errorMsg.value =
-      'Ingresa tu número de teléfono a 10 dígitos para consultar tus sellos.'
-    return
-  }
-
-  loading.value = true
-  try {
-    bundle.value = await fetchCustomerLoyaltyByPhone(phoneQuery.value)
-    hasSearched.value = true
-  } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : 'No se pudo consultar tu tarjeta.'
-  } finally {
-    loading.value = false
-  }
-}
-
-async function handleSelfCancel(appointmentId: string) {
-  if (!window.confirm('¿Seguro que deseas cancelar esta cita? El horario volverá a quedar libre para otros clientes.')) {
-    return
-  }
-  errorMsg.value = ''
-  actionNotice.value = ''
-  cancellingId.value = appointmentId
-  try {
-    await cancelCustomerAppointment(appointmentId, phoneQuery.value)
-    actionNotice.value =
-      'Tu cita fue cancelada y ese horario quedó libre nuevamente.'
-    bundle.value = await fetchCustomerLoyaltyByPhone(phoneQuery.value)
-  } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : 'No se pudo cancelar tu cita.'
-  } finally {
-    cancellingId.value = null
-  }
-}
-
-function eventLabel(type: string): string {
-  if (type === 'visit_added') return '+1 Sello acreditado'
-  if (type === 'facial_redeemed') return 'Facial gratis canjeado'
-  if (type === 'cut_redeemed') return 'Corte gratis canjeado'
-  return type
-}
-
-onMounted(() => {
-  const queryTel = typeof route.query.tel === 'string' ? route.query.tel : ''
-  if (queryTel) {
-    phoneQuery.value = queryTel
-    void searchCard()
-  }
-})
 </script>
 
 <template>
@@ -89,121 +8,22 @@ onMounted(() => {
       <span class="eyebrow">PROGRAMA DE LEALTAD · THE BARBER CATS</span>
       <h1>Tu Tarjeta de Fidelidad Digital</h1>
       <p>
-        Consulta tus sellos y citas activas con tu número de teléfono. Al llegar
-        a la <strong>5.ª visita</strong> recibes un <strong>facial gratis</strong> y
-        en la <strong>10.ª visita</strong> tu <strong>corte es gratis</strong>.
+        Por seguridad, la consulta de sellos y citas solo con el número de
+        teléfono está desactivada durante las simulaciones. Conocer un número
+        no comprueba la identidad de su titular.
+      </p>
+      <p>
+        Tu tarjeta se sigue registrando al agendar y el administrador puede
+        revisar tus sellos en el local. La consulta personal se habilitará
+        cuando exista verificación de identidad.
       </p>
     </header>
 
-    <form class="lookup-bar" @submit.prevent="searchCard">
-      <input
-        v-model="phoneQuery"
-        type="tel"
-        placeholder="Ingresa tu teléfono de 10 dígitos (ej. 5512345678)"
-      />
-      <button type="submit" class="btn-primary" :disabled="loading">
-        {{ loading ? 'Buscando...' : 'Consultar mis sellos' }}
-      </button>
-    </form>
+    <LoyaltyCard :visits-count="0" :is-empty-state="true" />
 
-    <div v-if="errorMsg" class="error-box">{{ errorMsg }}</div>
-    <div v-if="actionNotice" class="success-box">{{ actionNotice }}</div>
-
-    <!-- Cliente reconocido -->
-    <template v-if="hasSearched && bundle.customer">
-      <div class="welcome-banner">
-        <strong>
-          ¡Gracias por regresar, {{ bundle.customer.full_name }}! 🐱💈
-        </strong>
-        <span>
-          Nos da mucho gusto tenerte de vuelta en The Barber Cats. Aquí puedes
-          ver tus sellos, gestionar tus citas y revisar tus recompensas.
-        </span>
-      </div>
-
-      <LoyaltyCard
-        :customer-name="bundle.customer.full_name"
-        :customer-phone="bundle.customer.phone"
-        :visits-count="bundle.loyalty?.visits_count ?? 0"
-        :facial-available="bundle.loyalty?.facial_reward_available ?? false"
-        :free-cut-available="bundle.loyalty?.free_cut_reward_available ?? false"
-      />
-
-      <div class="details-grid">
-        <article class="detail-panel">
-          <h3>Tus próximas citas</h3>
-          <p v-if="bundle.upcomingAppointments.length === 0" class="empty-note">
-            No tienes citas próximas registradas.
-          </p>
-          <ul v-else class="detail-list">
-            <li v-for="appt in bundle.upcomingAppointments" :key="appt.id">
-              <div>
-                <strong>{{ appt.service?.name ?? 'Servicio' }}</strong>
-                <span>{{ formatDateTimeShort(appt.start_at) }}</span>
-              </div>
-              <div class="appt-right">
-                <span class="badge" :class="appt.status">
-                  {{ appt.status === 'confirmed' ? 'Confirmada' : appt.status }}
-                </span>
-                <button
-                  v-if="appt.status === 'confirmed'"
-                  type="button"
-                  class="cancel-link"
-                  :disabled="cancellingId === appt.id"
-                  @click="handleSelfCancel(appt.id)"
-                >
-                  {{ cancellingId === appt.id ? 'Cancelando...' : 'Cancelar cita' }}
-                </button>
-              </div>
-            </li>
-          </ul>
-          <router-link to="/reservar" class="btn-secondary">
-            Agendar nueva cita
-          </router-link>
-        </article>
-
-        <article class="detail-panel">
-          <h3>Historial de sellos y canjes</h3>
-          <p v-if="bundle.events.length === 0" class="empty-note">
-            Aún no tienes movimientos registrados. Tu primer sello se suma al
-            completar tu primera visita.
-          </p>
-          <ul v-else class="detail-list">
-            <li v-for="ev in bundle.events" :key="ev.id">
-              <div>
-                <strong>{{ eventLabel(ev.event_type) }}</strong>
-                <span v-if="ev.notes">{{ ev.notes }}</span>
-              </div>
-              <small>{{ formatDateTimeShort(ev.created_at) }}</small>
-            </li>
-          </ul>
-        </article>
-      </div>
-    </template>
-
-    <!-- Teléfono aún no registrado -->
-    <template v-else-if="hasSearched && !bundle.customer">
-      <div class="not-found-box">
-        <h3>Aún no encontramos una tarjeta con ese número</h3>
-        <p>
-          Si es tu primera vez en <strong>The Barber Cats</strong>, agenda tu
-          primera cita con ese número y tu tarjeta se activará automáticamente.
-        </p>
-        <router-link to="/reservar" class="btn-primary">
-          Agendar mi primera cita
-        </router-link>
-      </div>
-    </template>
-
-    <!-- Estado inicial limpio sin datos inventados -->
-    <template v-else>
-      <LoyaltyCard :visits-count="0" :is-empty-state="true" />
-    </template>
-
-    <!-- Ubicación del local -->
-    <section class="location-mini">
-      <span>📍 <strong>{{ SHOP_ADDRESS.label }}:</strong> {{ SHOP_ADDRESS.addressLine }}</span>
-    </section>
+    <router-link to="/reservar" class="btn-primary">
+      Agendar una cita
+    </router-link>
   </section>
 </template>
 
