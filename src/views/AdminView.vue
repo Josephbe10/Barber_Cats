@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import QRCode from 'qrcode'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import {
@@ -21,6 +22,8 @@ import {
   formatTimeFromIso,
   getMexicoHour,
   isValidPhone,
+  issueLoyaltyCardToken,
+  revokeLoyaltyCardToken,
   PRODUCTION_SECURITY_SQL,
   redeemReward,
   subscribeToAllBusinessChanges,
@@ -28,6 +31,7 @@ import {
   toMexicoDateStr,
   type AdminOverviewData,
   type Appointment,
+  type CustomerWithLoyalty,
   type PromotionItem,
 } from '../services/barberService'
 
@@ -72,7 +76,18 @@ const overview = ref<AdminOverviewData>({
   promotions: [],
   promotionsTableMissing: false,
   securityRpcReady: true,
+  loyaltyQrReady: false,
 })
+
+// QR privado recién generado: el token solo existe en memoria del panel,
+// porque en Supabase se guarda únicamente su hash.
+const issuedQr = ref<{
+  customerId: string
+  customerName: string
+  customerPhone: string
+  link: string
+  qrDataUrl: string
+} | null>(null)
 
 let unsubscribeRealtime: (() => void) | null = null
 let pollingTimer: ReturnType<typeof setInterval> | null = null
@@ -384,6 +399,88 @@ async function handleRedeem(customerId: string, type: 'facial' | 'cut') {
     actionLoadingId.value = null
   }
 }
+
+async function handleIssueQr(cust: CustomerWithLoyalty) {
+  if (!overview.value.loyaltyQrReady) {
+    errorMsg.value =
+      'Falta ejecutar supabase/SQL_TARJETA_QR.sql en Supabase (SQL Editor) para activar la tarjeta privada con QR.'
+    return
+  }
+  if (
+    cust.loyaltyCardIssuedAt &&
+    !window.confirm(
+      `Regenerar el QR de ${cust.full_name} invalidará de inmediato su enlace/QR anterior. ¿Continuar?`
+    )
+  ) {
+    return
+  }
+  actionLoadingId.value = `${cust.id}-qr`
+  feedbackMsg.value = ''
+  errorMsg.value = ''
+  try {
+    const token = await issueLoyaltyCardToken(cust.id)
+    const link = `${window.location.origin}/tarjeta?t=${token}`
+    const qrDataUrl = await QRCode.toDataURL(link, {
+      width: 280,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+    })
+    issuedQr.value = {
+      customerId: cust.id,
+      customerName: cust.full_name,
+      customerPhone: cust.phone,
+      link,
+      qrDataUrl,
+    }
+    feedbackMsg.value = `QR privado generado para ${cust.full_name}. Muéstraselo o envíaselo ahora: por seguridad no se puede volver a mostrar el mismo enlace.`
+    await loadOverview()
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : 'No se pudo generar el QR.'
+  } finally {
+    actionLoadingId.value = null
+  }
+}
+
+async function handleRevokeQr(cust: CustomerWithLoyalty) {
+  if (
+    !window.confirm(
+      `Revocar el QR de ${cust.full_name} hará que su enlace/QR actual deje de funcionar. ¿Continuar?`
+    )
+  ) {
+    return
+  }
+  actionLoadingId.value = `${cust.id}-qr-revoke`
+  feedbackMsg.value = ''
+  errorMsg.value = ''
+  try {
+    await revokeLoyaltyCardToken(cust.id)
+    if (issuedQr.value?.customerId === cust.id) issuedQr.value = null
+    feedbackMsg.value = `QR de ${cust.full_name} revocado.`
+    await loadOverview()
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : 'No se pudo revocar el QR.'
+  } finally {
+    actionLoadingId.value = null
+  }
+}
+
+async function copyIssuedQrLink() {
+  if (!issuedQr.value) return
+  try {
+    await navigator.clipboard.writeText(issuedQr.value.link)
+    feedbackMsg.value = 'Enlace privado copiado.'
+  } catch {
+    errorMsg.value = 'No se pudo copiar; selecciona el enlace y cópialo manualmente.'
+  }
+}
+
+const issuedQrWhatsAppHref = computed(() => {
+  if (!issuedQr.value) return ''
+  const text = `¡Hola ${issuedQr.value.customerName}! 🐱💈 Esta es tu tarjeta privada de fidelidad de *The Barber Cats*. Guarda este enlace y no lo compartas: ${issuedQr.value.link}`
+  return buildWhatsAppUrl(issuedQr.value.customerPhone, text)
+})
 
 async function handlePublishPromo() {
   if (!promoTitle.value.trim() || !promoMessage.value.trim()) return
@@ -1273,6 +1370,49 @@ onUnmounted(() => {
           />
         </div>
 
+        <p v-if="!overview.loyaltyQrReady" class="empty-state">
+          Para activar la tarjeta privada con QR, ejecuta primero
+          <code>supabase/SQL_TARJETA_QR.sql</code> en Supabase (SQL Editor).
+        </p>
+
+        <div v-if="issuedQr" class="qr-issued-box">
+          <img
+            :src="issuedQr.qrDataUrl"
+            :alt="`Código QR de la tarjeta privada de ${issuedQr.customerName}`"
+            class="qr-issued-img"
+          />
+          <div class="qr-issued-detail">
+            <strong>Tarjeta privada de {{ issuedQr.customerName }}</strong>
+            <p>
+              Muestra este QR al cliente para que lo escanee, cópiale el
+              enlace o envíaselo por WhatsApp. Por seguridad, el enlace no
+              se puede volver a mostrar: si se pierde, regenera el QR.
+            </p>
+            <input
+              :value="issuedQr.link"
+              readonly
+              class="qr-link-input"
+              @focus="($event.target as HTMLInputElement).select()"
+            />
+            <div class="rewards-actions">
+              <button type="button" class="reward-btn teal" @click="copyIssuedQrLink">
+                Copiar enlace
+              </button>
+              <a
+                :href="issuedQrWhatsAppHref"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="wa-btn"
+              >
+                📲 Enviar por WhatsApp
+              </a>
+              <button type="button" class="reward-btn" @click="issuedQr = null">
+                Ocultar
+              </button>
+            </div>
+          </div>
+        </div>
+
         <p v-if="filteredCustomers.length === 0" class="empty-state">
           Aún no hay clientes registrados.
         </p>
@@ -1327,6 +1467,23 @@ onUnmounted(() => {
                       @click="handleRedeem(cust.id, 'cut')"
                     >
                       Canjear Corte Gratis
+                    </button>
+                    <button
+                      type="button"
+                      class="reward-btn teal"
+                      :disabled="actionLoadingId === `${cust.id}-qr`"
+                      @click="handleIssueQr(cust)"
+                    >
+                      {{ cust.loyaltyCardIssuedAt ? 'Regenerar QR' : 'Generar QR' }}
+                    </button>
+                    <button
+                      v-if="cust.loyaltyCardIssuedAt"
+                      type="button"
+                      class="reward-btn red"
+                      :disabled="actionLoadingId === `${cust.id}-qr-revoke`"
+                      @click="handleRevokeQr(cust)"
+                    >
+                      Revocar QR
                     </button>
                     <span
                       v-if="
@@ -2053,5 +2210,47 @@ onUnmounted(() => {
 
 .storage-info code {
   color: var(--cream);
+}
+
+.qr-issued-box {
+  display: flex;
+  gap: 1.1rem;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+
+.qr-issued-img {
+  width: 200px;
+  height: 200px;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.qr-issued-detail {
+  flex: 1 1 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.qr-issued-detail p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.qr-link-input {
+  width: 100%;
+  padding: 0.6rem 0.8rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-strong);
+  font-size: 0.82rem;
 }
 </style>
