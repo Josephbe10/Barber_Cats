@@ -1,6 +1,6 @@
 -- ============================================================================
 -- THE BARBER CATS — SCRIPT DE PRODUCCIÓN, SEGURIDAD (RLS) Y ANTI-EMPALMES
--- Ejecuta este archivo completo una sola vez en Supabase -> SQL Editor -> Run
+-- Ejecuta después de SQL_00_ESQUEMA_BASE.sql y antes de SQL_HARDENING_AND_RECIPIENTS.sql.
 -- ============================================================================
 
 -- 1. Índice único para impedir doble reserva en el mismo horario exacto

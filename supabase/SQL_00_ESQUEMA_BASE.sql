@@ -27,10 +27,11 @@ create table if not exists public.appointments (
  start_at timestamptz not null,
  end_at timestamptz not null,
  status text not null default 'confirmed' check(status in ('confirmed','completed','cancelled')),
- final_price numeric(10,2) not null check(final_price>=0),
+ final_price numeric(10,2) not null,
  reminder_sent boolean not null default false,
  created_at timestamptz not null default now(),
- constraint appointments_valid_time_range_base check(end_at>start_at)
+ constraint appointments_valid_time_range check(end_at>start_at),
+ constraint appointments_non_negative_price check(final_price>=0)
 );
 
 create table if not exists public.loyalty_accounts (
@@ -52,8 +53,8 @@ create table if not exists public.loyalty_events (
 );
 
 create unique index if not exists services_name_ci_unique_base on public.services(lower(name));
-create unique index if not exists customers_phone_unique_base on public.customers(phone);
-create unique index if not exists loyalty_accounts_customer_unique_base on public.loyalty_accounts(customer_id);
+create unique index if not exists customers_phone_unique_idx on public.customers(phone);
+create unique index if not exists loyalty_accounts_customer_unique_idx on public.loyalty_accounts(customer_id);
 create index if not exists appointments_start_at_base_idx on public.appointments(start_at);
 create index if not exists appointments_customer_start_base_idx on public.appointments(customer_id,start_at desc);
 create index if not exists loyalty_events_customer_created_base_idx on public.loyalty_events(customer_id,created_at desc);

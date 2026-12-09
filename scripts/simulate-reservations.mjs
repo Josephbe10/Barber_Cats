@@ -41,6 +41,11 @@ function localDateTimeToIso(value) {
   const h = Number(hour), m = Number(minute);
   if (m !== 0 && m !== 30) throw new Error("La hora debe terminar en :00 o :30.");
   if (h < 10 || h > 20) throw new Error("La cita debe comenzar entre 10:00 y 20:30.");
+  const y = Number(year), mo = Number(month), dy = Number(day);
+  const calendarDate = new Date(Date.UTC(y, mo - 1, dy));
+  if (calendarDate.getUTCFullYear() !== y || calendarDate.getUTCMonth() !== mo - 1 || calendarDate.getUTCDate() !== dy) {
+    throw new Error("La fecha del calendario no existe.");
+  }
   const iso = new Date(year + "-" + month + "-" + day + "T" + hour + ":" + minute + ":00-06:00");
   if (Number.isNaN(iso.getTime())) throw new Error("La fecha no es válida.");
   if (iso.getTime() <= Date.now()) throw new Error("La fecha/hora debe estar en el futuro.");
