@@ -1,5 +1,38 @@
 <script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import LoyaltyCard from '../components/LoyaltyCard.vue'
+import {
+  fetchPrivateLoyaltyCard,
+  formatDateTimeShort,
+  type PrivateLoyaltyCard,
+} from '../services/barberService'
+
+const route = useRoute()
+const token = computed(() =>
+  typeof route.query.t === 'string' ? route.query.t : ''
+)
+
+const loading = ref(false)
+const card = ref<PrivateLoyaltyCard | null>(null)
+const invalidToken = ref(false)
+const loadError = ref('')
+
+onMounted(async () => {
+  if (!token.value) return
+  loading.value = true
+  try {
+    card.value = await fetchPrivateLoyaltyCard(token.value)
+    invalidToken.value = card.value === null
+  } catch (err) {
+    loadError.value =
+      err instanceof Error
+        ? err.message
+        : 'No se pudo consultar tu tarjeta. Inténtalo de nuevo.'
+  } finally {
+    loading.value = false
+  }
+})
 </script>
 
 <template>
@@ -7,25 +40,54 @@ import LoyaltyCard from '../components/LoyaltyCard.vue'
     <header class="page-header">
       <span class="eyebrow">PROGRAMA DE LEALTAD · THE BARBER CATS</span>
       <h1>Tu Tarjeta de Fidelidad Digital</h1>
-      <p>
-        Por seguridad, la consulta de sellos y citas solo con el número de
-        teléfono está desactivada durante las simulaciones. Conocer un número
-        no comprueba la identidad de su titular.
-      </p>
-      <p>
-        Tu tarjeta se sigue registrando al agendar y el administrador puede
-        revisar tus sellos en el local. La consulta personal se habilitará
-        cuando exista verificación de identidad.
-      </p>
+      <template v-if="card">
+        <p>
+          Esta es tu tarjeta privada. Guarda tu enlace o tu código QR y no
+          lo compartas: quien lo tenga podrá ver tus sellos.
+        </p>
+      </template>
+      <template v-else>
+        <p>
+          Por seguridad, la consulta de sellos y citas solo con el número de
+          teléfono está desactivada. Conocer un número no comprueba la
+          identidad de su titular.
+        </p>
+        <p>
+          Tu tarjeta se consulta con tu <strong>enlace privado o código
+          QR</strong>, que te entrega el administrador en el local. Si aún
+          no lo tienes, pídelo en tu próxima visita.
+        </p>
+      </template>
     </header>
 
-    <LoyaltyCard :visits-count="0" :is-empty-state="true" />
+    <p v-if="loading" class="empty-note">Consultando tu tarjeta…</p>
+    <div v-else-if="loadError" class="error-box">{{ loadError }}</div>
+    <div v-else-if="invalidToken" class="error-box">
+      Este enlace ya no es válido: pudo haber sido regenerado o revocado.
+      Pide al administrador que te genere un código QR nuevo.
+    </div>
+
+    <LoyaltyCard
+      v-if="card"
+      :customer-name="card.fullName"
+      :visits-count="card.visitsCount"
+      :facial-available="card.facialRewardAvailable"
+      :free-cut-available="card.freeCutRewardAvailable"
+    />
+    <LoyaltyCard v-else-if="!loading" :visits-count="0" :is-empty-state="true" />
+
+    <div v-if="card?.nextAppointment" class="location-mini">
+      <strong>Tu próxima cita:</strong>
+      {{ card.nextAppointment.serviceName }} ·
+      {{ formatDateTimeShort(card.nextAppointment.startAt) }}
+    </div>
 
     <router-link to="/reservar" class="btn-primary">
       Agendar una cita
     </router-link>
   </section>
 </template>
+
 
 <style scoped>
 .loyalty-page {

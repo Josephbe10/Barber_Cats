@@ -714,6 +714,8 @@ export interface CustomerWithLoyalty extends Customer {
   loyalty: LoyaltyAccount | null
   appointmentsCount: number
   completedCount: number
+  /** Fecha de emisión/renovación del QR privado; null si no tiene QR activo. */
+  loyaltyCardIssuedAt: string | null
 }
 
 export interface AdminOverviewData {
@@ -724,6 +726,8 @@ export interface AdminOverviewData {
   promotions: PromotionItem[]
   promotionsTableMissing: boolean
   securityRpcReady: boolean
+  /** false si aún no se ejecutó supabase/SQL_TARJETA_QR.sql en Supabase. */
+  loyaltyQrReady: boolean
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewData> {
@@ -735,6 +739,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     services,
     promoRes,
     rpcProbe,
+    tokenRes,
   ] = await Promise.all([
     fetchAllAdminAppointments(),
     fetchAllAdminCustomers(),
@@ -747,6 +752,12 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     fetchServices(),
     fetchAllPromotions(),
     supabase.rpc('get_booked_slots', { p_date: toMexicoDateStr(new Date()) }),
+    // Solo metadatos de emisión; el hash nunca se necesita en el panel.
+    // Si la tabla aún no existe (SQL_TARJETA_QR sin ejecutar), se degrada
+    // sin romper el resto del panel.
+    supabase
+      .from('loyalty_card_tokens')
+      .select('customer_id, updated_at'),
   ])
 
   if (loyErr) throw new Error(`Error al cargar tarjetas: ${loyErr.message}`)
@@ -765,6 +776,16 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     countMap.set(a.customer_id, prev)
   }
 
+  const tokenMap = new Map<string, string>()
+  if (!tokenRes.error) {
+    for (const t of (tokenRes.data ?? []) as {
+      customer_id: string
+      updated_at: string
+    }[]) {
+      tokenMap.set(t.customer_id, t.updated_at)
+    }
+  }
+
   const enrichedCustomers: CustomerWithLoyalty[] = (
     customers
   ).map((c) => ({
@@ -772,6 +793,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     loyalty: loyaltyMap.get(c.id) ?? null,
     appointmentsCount: countMap.get(c.id)?.total ?? 0,
     completedCount: countMap.get(c.id)?.completed ?? 0,
+    loyaltyCardIssuedAt: tokenMap.get(c.id) ?? null,
   }))
 
   return {
@@ -782,6 +804,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     promotions: promoRes.promotions,
     promotionsTableMissing: promoRes.tableMissing,
     securityRpcReady: !rpcProbe.error,
+    loyaltyQrReady: !tokenRes.error,
   }
 }
 
@@ -950,4 +973,117 @@ export async function redeemReward(
         ? 'Facial de cortesía canjeado en barbería.'
         : 'Corte gratis de 10.ª visita canjeado en barbería.',
   })
+}
+
+/* ==================== TARJETA PRIVADA CON QR ====================
+ * El token es aleatorio (32 bytes) y solo lo genera el administrador.
+ * En Supabase se guarda únicamente su hash SHA-256
+ * (supabase/SQL_TARJETA_QR.sql); el token visible no se puede recuperar,
+ * solo regenerar (invalida el anterior) o revocar.
+ */
+
+export interface PrivateLoyaltyCard {
+  fullName: string
+  visitsCount: number
+  facialRewardAvailable: boolean
+  freeCutRewardAvailable: boolean
+  nextAppointment: { startAt: string; serviceName: string } | null
+}
+
+/** Formato exacto del token emitido: 32 bytes en base64url. */
+export const LOYALTY_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+
+export function generateLoyaltyToken(): string {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  let binary = ''
+  for (const b of bytes) binary += String.fromCharCode(b)
+  return btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+}
+
+export async function hashLoyaltyToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(token)
+  )
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/**
+ * Consulta pública de solo lectura con el token del QR/enlace privado.
+ * Devuelve null si el token no existe, fue regenerado o fue revocado.
+ */
+export async function fetchPrivateLoyaltyCard(
+  token: string
+): Promise<PrivateLoyaltyCard | null> {
+  if (!LOYALTY_TOKEN_PATTERN.test(token)) return null
+  const { data, error } = await supabase.rpc('get_loyalty_card_by_token', {
+    p_token: token,
+  })
+  if (error) {
+    throw new Error(`No se pudo consultar la tarjeta: ${error.message}`)
+  }
+  if (!data || typeof data !== 'object') return null
+  const row = data as Record<string, unknown>
+  const next = row.next_appointment as
+    | { start_at?: unknown; service_name?: unknown }
+    | null
+    | undefined
+  return {
+    fullName: String(row.full_name ?? 'Cliente'),
+    visitsCount: Number(row.visits_count ?? 0),
+    facialRewardAvailable: Boolean(row.facial_reward_available),
+    freeCutRewardAvailable: Boolean(row.free_cut_reward_available),
+    nextAppointment:
+      next && typeof next.start_at === 'string'
+        ? {
+            startAt: next.start_at,
+            serviceName: String(next.service_name ?? 'Servicio'),
+          }
+        : null,
+  }
+}
+
+/**
+ * Genera (o regenera) el QR privado de un cliente. Solo funciona con sesión
+ * de administrador: RLS rechaza cualquier otra cuenta. Devuelve el token
+ * visible una única vez; en la base de datos queda solo su hash.
+ */
+export async function issueLoyaltyCardToken(
+  customerId: string
+): Promise<string> {
+  const token = generateLoyaltyToken()
+  const tokenHash = await hashLoyaltyToken(token)
+  const { error } = await supabase.from('loyalty_card_tokens').upsert(
+    {
+      customer_id: customerId,
+      token_hash: tokenHash,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'customer_id' }
+  )
+  if (error) {
+    throw new Error(
+      `No se pudo generar el QR. Verifica que SQL_TARJETA_QR.sql esté ejecutado en Supabase. Detalle: ${error.message}`
+    )
+  }
+  return token
+}
+
+/** Revoca el QR vigente: el enlace/QR anterior deja de funcionar. */
+export async function revokeLoyaltyCardToken(
+  customerId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from('loyalty_card_tokens')
+    .delete()
+    .eq('customer_id', customerId)
+  if (error) {
+    throw new Error(`No se pudo revocar el QR: ${error.message}`)
+  }
 }

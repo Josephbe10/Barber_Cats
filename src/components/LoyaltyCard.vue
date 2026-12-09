@@ -28,7 +28,7 @@ const progressPercent = computed(() =>
 
 const nextRewardText = computed(() => {
   if (props.isEmptyState) {
-    return 'Ingresa tu número arriba para consultar tus sellos acumulados'
+    return 'Abre tu enlace privado o escanea tu código QR para consultar tus sellos'
   }
   if (props.freeCutAvailable) return '¡Tienes 1 Corte Gratis listo para canjear!'
   if (props.facialAvailable) return '¡Tienes 1 Facial Gratis listo para canjear!'

@@ -12,6 +12,11 @@ Aplicación web de producción construida con **Vue 3 + TypeScript + Vite + Supa
    - limita a 3 citas futuras y 5 reservaciones creadas en 24 horas por teléfono.
 4. La consulta de tarjeta solo con teléfono queda desactivada: conocer un número no prueba identidad. Para producción real falta OTP/verificación y protección anti-abuso (por ejemplo Turnstile verificado en servidor), porque los límites por teléfono no detienen a quien use números distintos.
 
+### Tarjeta privada con QR
+1. Ejecuta completo `supabase/SQL_TARJETA_QR.sql` en Supabase -> **SQL Editor** -> **Run** (idempotente; requiere las políticas `admin_all_*`).
+2. En `/admin` -> **Clientes y Tarjetas**, usa **Generar QR** por cliente. El token es aleatorio, en la base de datos solo se guarda su hash SHA-256 y el enlace `/tarjeta?t=TOKEN` solo se muestra al generarlo.
+3. **Regenerar QR** invalida de inmediato el enlace anterior y **Revocar QR** lo desactiva. El token nunca se entrega automáticamente al reservar; lo emite el administrador tras verificar al cliente.
+
 ## 2. Notificaciones Automáticas por WhatsApp al Administrador
 El proyecto incluye la Edge Function lista en `supabase/functions/notify-admin-whatsapp/index.ts`.
 1. Despliega la función con Supabase CLI:
