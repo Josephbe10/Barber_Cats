@@ -1,0 +1,5 @@
+[functions.create-booking]
+verify_jwt = false
+
+[functions.notify-admin-whatsapp]
+verify_jwt = false

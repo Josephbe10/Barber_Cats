@@ -1,24 +1,32 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import LoyaltyCard from '../components/LoyaltyCard.vue'
+import TurnstileCaptcha from '../components/TurnstileCaptcha.vue'
+import { supabase } from '../lib/supabase'
 import {
   cancelCustomerAppointment,
-  fetchCustomerLoyaltyByPhone,
+  fetchCustomerLoyaltyForCurrentUser,
   formatDateTimeShort,
-  isValidPhone,
+  normalizePhone,
+  updateMyMarketingConsent,
   SHOP_ADDRESS,
   type CustomerLoyaltyBundle,
 } from '../services/barberService'
 
 const route = useRoute()
-
-const phoneQuery = ref('')
+const phoneQuery = ref(typeof route.query.tel === 'string' ? route.query.tel : '')
+const otpCode = ref('')
+const otpCaptchaToken = ref('')
+const otpSent = ref(false)
 const loading = ref(false)
 const cancellingId = ref<string | null>(null)
 const errorMsg = ref('')
 const actionNotice = ref('')
+const marketingOptIn = ref(false)
+const savingMarketing = ref(false)
 const hasSearched = ref(false)
+const authenticated = ref(false)
 const bundle = ref<CustomerLoyaltyBundle>({
   customer: null,
   loyalty: null,
@@ -26,45 +34,118 @@ const bundle = ref<CustomerLoyaltyBundle>({
   upcomingAppointments: [],
 })
 
-async function searchCard() {
+const normalizedE164Phone = computed(() => {
+  const digits = normalizePhone(phoneQuery.value)
+  if (digits.length === 10) return `+52${digits}`
+  if (digits.length === 12 && digits.startsWith('52')) return `+${digits}`
+  if (digits.length === 13 && digits.startsWith('521')) return `+52${digits.slice(3)}`
+  return ''
+})
+
+async function sendVerificationCode() {
   errorMsg.value = ''
   actionNotice.value = ''
-  if (!isValidPhone(phoneQuery.value)) {
-    errorMsg.value =
-      'Ingresa tu número de teléfono a 10 dígitos para consultar tus sellos.'
+  if (!normalizedE164Phone.value) {
+    errorMsg.value = 'Ingresa un número mexicano válido de 10 dígitos.'
+    return
+  }
+
+  if (!otpCaptchaToken.value) {
+    errorMsg.value = 'Completa la verificación de seguridad antes de solicitar el código.'
+    return
+  }
+  loading.value = true
+  try {
+    const { error } = await supabase.auth.signInWithOtp({
+      phone: normalizedE164Phone.value,
+      options: { captchaToken: otpCaptchaToken.value },
+    })
+    if (error) throw error
+    otpSent.value = true
+    otpCaptchaToken.value = ''
+    actionNotice.value = 'Enviamos un código de verificación por SMS. Escríbelo para consultar tu tarjeta.'
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : 'No se pudo enviar el código.'
+  } finally {
+    loading.value = false
+    // El desafío de OTP también consume un token Turnstile de un solo uso.
+    otpCaptchaToken.value = ''
+  }
+}
+
+async function verifyCode() {
+  errorMsg.value = ''
+  actionNotice.value = ''
+  if (!normalizedE164Phone.value || !/^\d{6}$/.test(otpCode.value.trim())) {
+    errorMsg.value = 'Ingresa el código de seis dígitos que recibiste.'
     return
   }
 
   loading.value = true
   try {
-    bundle.value = await fetchCustomerLoyaltyByPhone(phoneQuery.value)
-    hasSearched.value = true
-  } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : 'No se pudo consultar tu tarjeta.'
+    const { error } = await supabase.auth.verifyOtp({
+      phone: normalizedE164Phone.value,
+      token: otpCode.value.trim(),
+      type: 'sms',
+    })
+    if (error) throw error
+    authenticated.value = true
+    await loadCard()
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : 'El código no es válido o expiró.'
   } finally {
     loading.value = false
   }
 }
 
-async function handleSelfCancel(appointmentId: string) {
-  if (!window.confirm('¿Seguro que deseas cancelar esta cita? El horario volverá a quedar libre para otros clientes.')) {
-    return
+async function loadCard() {
+  bundle.value = await fetchCustomerLoyaltyForCurrentUser()
+  marketingOptIn.value = bundle.value.customer?.marketing_opt_in ?? false
+  hasSearched.value = true
+}
+
+async function saveMarketingPreference() {
+  errorMsg.value = ''
+  actionNotice.value = ''
+  savingMarketing.value = true
+  try {
+    await updateMyMarketingConsent(marketingOptIn.value)
+    actionNotice.value = marketingOptIn.value
+      ? 'Tu consentimiento para recibir promociones quedó registrado.'
+      : 'Tu preferencia se actualizó: ya no recibirás promociones comerciales.'
+    await loadCard()
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : 'No se pudo guardar tu preferencia.'
+    marketingOptIn.value = bundle.value.customer?.marketing_opt_in ?? false
+  } finally {
+    savingMarketing.value = false
   }
+}
+
+async function handleSelfCancel(appointmentId: string) {
+  if (!window.confirm('¿Seguro que deseas cancelar esta cita? El horario volverá a quedar libre para otros clientes.')) return
   errorMsg.value = ''
   actionNotice.value = ''
   cancellingId.value = appointmentId
   try {
-    await cancelCustomerAppointment(appointmentId, phoneQuery.value)
-    actionNotice.value =
-      'Tu cita fue cancelada y ese horario quedó libre nuevamente.'
-    bundle.value = await fetchCustomerLoyaltyByPhone(phoneQuery.value)
-  } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : 'No se pudo cancelar tu cita.'
+    await cancelCustomerAppointment(appointmentId)
+    actionNotice.value = 'Tu cita fue cancelada y ese horario quedó libre nuevamente.'
+    await loadCard()
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : 'No se pudo cancelar tu cita.'
   } finally {
     cancellingId.value = null
   }
+}
+
+async function signOutCustomer() {
+  await supabase.auth.signOut()
+  authenticated.value = false
+  otpSent.value = false
+  otpCode.value = ''
+  hasSearched.value = false
+  marketingOptIn.value = false
+  bundle.value = { customer: null, loyalty: null, events: [], upcomingAppointments: [] }
 }
 
 function eventLabel(type: string): string {
@@ -74,11 +155,16 @@ function eventLabel(type: string): string {
   return type
 }
 
-onMounted(() => {
-  const queryTel = typeof route.query.tel === 'string' ? route.query.tel : ''
-  if (queryTel) {
-    phoneQuery.value = queryTel
-    void searchCard()
+onMounted(async () => {
+  const { data } = await supabase.auth.getSession()
+  if (data.session?.user?.phone && data.session.user.phone_confirmed_at) {
+    authenticated.value = true
+    phoneQuery.value = data.session.user.phone
+    try {
+      await loadCard()
+    } catch (error) {
+      errorMsg.value = error instanceof Error ? error.message : 'No se pudo cargar tu tarjeta.'
+    }
   }
 })
 </script>
@@ -89,38 +175,55 @@ onMounted(() => {
       <span class="eyebrow">PROGRAMA DE LEALTAD · THE BARBER CATS</span>
       <h1>Tu Tarjeta de Fidelidad Digital</h1>
       <p>
-        Consulta tus sellos y citas activas con tu número de teléfono. Al llegar
-        a la <strong>5.ª visita</strong> recibes un <strong>facial gratis</strong> y
-        en la <strong>10.ª visita</strong> tu <strong>corte es gratis</strong>.
+        Consulta tus sellos y citas de forma segura. Verificamos que eres titular
+        del teléfono mediante un código de un solo uso. En la <strong>5.ª visita</strong>
+        recibes un <strong>facial gratis</strong> y en la <strong>10.ª visita</strong>
+        tu <strong>corte es gratis</strong>.
       </p>
     </header>
 
-    <form class="lookup-bar" @submit.prevent="searchCard">
+    <form v-if="!authenticated && !otpSent" class="lookup-bar" @submit.prevent="sendVerificationCode">
       <input
         v-model="phoneQuery"
         type="tel"
-        placeholder="Ingresa tu teléfono de 10 dígitos (ej. 5512345678)"
+        autocomplete="tel"
+        inputmode="tel"
+        maxlength="18"
+        placeholder="Tu teléfono (10 dígitos)"
+        required
+      />
+      <TurnstileCaptcha v-model="otpCaptchaToken" action="barber_otp" />
+      <button type="submit" class="btn-primary" :disabled="loading || !otpCaptchaToken">
+        {{ loading ? 'Enviando...' : 'Enviar código de verificación' }}
+      </button>
+    </form>
+
+    <form v-else-if="!authenticated && otpSent" class="lookup-bar" @submit.prevent="verifyCode">
+      <input
+        v-model="otpCode"
+        type="text"
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        maxlength="6"
+        placeholder="Código de 6 dígitos"
+        required
       />
       <button type="submit" class="btn-primary" :disabled="loading">
-        {{ loading ? 'Buscando...' : 'Consultar mis sellos' }}
+        {{ loading ? 'Verificando...' : 'Verificar y consultar' }}
+      </button>
+      <button type="button" class="btn-secondary" :disabled="loading" @click="otpSent = false">
+        Cambiar teléfono
       </button>
     </form>
 
     <div v-if="errorMsg" class="error-box">{{ errorMsg }}</div>
     <div v-if="actionNotice" class="success-box">{{ actionNotice }}</div>
 
-    <!-- Cliente reconocido -->
-    <template v-if="hasSearched && bundle.customer">
+    <template v-if="authenticated && hasSearched && bundle.customer">
       <div class="welcome-banner">
-        <strong>
-          ¡Gracias por regresar, {{ bundle.customer.full_name }}! 🐱💈
-        </strong>
-        <span>
-          Nos da mucho gusto tenerte de vuelta en The Barber Cats. Aquí puedes
-          ver tus sellos, gestionar tus citas y revisar tus recompensas.
-        </span>
+        <strong>¡Gracias por regresar, {{ bundle.customer.full_name }}! 🐱💈</strong>
+        <span>Consulta tus sellos, citas y recompensas de manera privada.</span>
       </div>
-
       <LoyaltyCard
         :customer-name="bundle.customer.full_name"
         :customer-phone="bundle.customer.phone"
@@ -128,13 +231,23 @@ onMounted(() => {
         :facial-available="bundle.loyalty?.facial_reward_available ?? false"
         :free-cut-available="bundle.loyalty?.free_cut_reward_available ?? false"
       />
-
+      <section class="detail-panel marketing-preferences">
+        <div>
+          <h3>Preferencias de comunicación</h3>
+          <p class="empty-note">Este consentimiento para promociones es independiente del recordatorio operativo opcional que puedes aceptar al reservar. Puedes cambiar tu preferencia comercial cuando quieras.</p>
+        </div>
+        <label class="consent-toggle">
+          <input v-model="marketingOptIn" type="checkbox" :disabled="savingMarketing" />
+          <span>Acepto recibir promociones y novedades de Barber Cats por WhatsApp.</span>
+        </label>
+        <button type="button" class="btn-secondary" :disabled="savingMarketing || marketingOptIn === bundle.customer.marketing_opt_in" @click="saveMarketingPreference">
+          {{ savingMarketing ? 'Guardando...' : 'Guardar preferencia' }}
+        </button>
+      </section>
       <div class="details-grid">
         <article class="detail-panel">
           <h3>Tus próximas citas</h3>
-          <p v-if="bundle.upcomingAppointments.length === 0" class="empty-note">
-            No tienes citas próximas registradas.
-          </p>
+          <p v-if="bundle.upcomingAppointments.length === 0" class="empty-note">No tienes citas próximas registradas.</p>
           <ul v-else class="detail-list">
             <li v-for="appt in bundle.upcomingAppointments" :key="appt.id">
               <div>
@@ -142,9 +255,7 @@ onMounted(() => {
                 <span>{{ formatDateTimeShort(appt.start_at) }}</span>
               </div>
               <div class="appt-right">
-                <span class="badge" :class="appt.status">
-                  {{ appt.status === 'confirmed' ? 'Confirmada' : appt.status }}
-                </span>
+                <span class="badge" :class="appt.status">{{ appt.status === 'confirmed' ? 'Confirmada' : appt.status }}</span>
                 <button
                   v-if="appt.status === 'confirmed'"
                   type="button"
@@ -157,16 +268,12 @@ onMounted(() => {
               </div>
             </li>
           </ul>
-          <router-link to="/reservar" class="btn-secondary">
-            Agendar nueva cita
-          </router-link>
+          <router-link to="/reservar" class="btn-secondary">Agendar nueva cita</router-link>
         </article>
-
         <article class="detail-panel">
           <h3>Historial de sellos y canjes</h3>
           <p v-if="bundle.events.length === 0" class="empty-note">
-            Aún no tienes movimientos registrados. Tu primer sello se suma al
-            completar tu primera visita.
+            Aún no tienes movimientos registrados. Tu primer sello se suma al completar tu primera visita.
           </p>
           <ul v-else class="detail-list">
             <li v-for="ev in bundle.events" :key="ev.id">
@@ -179,28 +286,21 @@ onMounted(() => {
           </ul>
         </article>
       </div>
+      <button type="button" class="btn-secondary" @click="signOutCustomer">Cerrar sesión</button>
     </template>
 
-    <!-- Teléfono aún no registrado -->
-    <template v-else-if="hasSearched && !bundle.customer">
+    <template v-else-if="authenticated && hasSearched && !bundle.customer">
       <div class="not-found-box">
         <h3>Aún no encontramos una tarjeta con ese número</h3>
-        <p>
-          Si es tu primera vez en <strong>The Barber Cats</strong>, agenda tu
-          primera cita con ese número y tu tarjeta se activará automáticamente.
-        </p>
-        <router-link to="/reservar" class="btn-primary">
-          Agendar mi primera cita
-        </router-link>
+        <p>Si es tu primera visita a <strong>The Barber Cats</strong>, agenda tu primera cita con ese teléfono. Tu tarjeta se activará automáticamente.</p>
+        <router-link to="/reservar" class="btn-primary">Agendar mi primera cita</router-link>
       </div>
     </template>
-
-    <!-- Estado inicial limpio sin datos inventados -->
-    <template v-else>
+    <template v-else-if="!authenticated">
       <LoyaltyCard :visits-count="0" :is-empty-state="true" />
+      <p class="privacy-note">Tu número no basta para consultar datos: necesitas verificarlo con el código SMS. Esto protege tus citas y recompensas.</p>
     </template>
 
-    <!-- Ubicación del local -->
     <section class="location-mini">
       <span>📍 <strong>{{ SHOP_ADDRESS.label }}:</strong> {{ SHOP_ADDRESS.addressLine }}</span>
     </section>
@@ -303,6 +403,23 @@ onMounted(() => {
   background: rgba(74, 222, 128, 0.14);
   color: #c8f9d8;
   font-size: 0.88rem;
+}
+
+.marketing-preferences {
+  gap: 0.8rem;
+}
+
+.consent-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  color: var(--text-strong);
+  font-size: 0.9rem;
+}
+
+.consent-toggle input {
+  margin-top: 0.2rem;
+  accent-color: var(--cream);
 }
 
 .details-grid {
