@@ -138,9 +138,11 @@ serve(async (req) => {
                 {
                   type: "body",
                   parameters: [
-                    { type: "text", text: `${clientName} (${clientPhone})` },
-                    { type: "text", text: `${dateLabel} a las ${timeLabel}` },
+                    { type: "text", text: clientName },
+                    { type: "text", text: clientPhone },
                     { type: "text", text: `${serviceName} ($${price})` },
+                    { type: "text", text: dateLabel },
+                    { type: "text", text: timeLabel },
                   ],
                 },
               ],

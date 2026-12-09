@@ -125,7 +125,8 @@ serve(async (req) => {
                   parameters: [
                     { type: "text", text: customer.full_name || "Cliente" },
                     { type: "text", text: service?.name || "Servicio de barbería" },
-                    { type: "text", text: `${dateLabel} a las ${timeLabel}` },
+                    { type: "text", text: dateLabel },
+                    { type: "text", text: timeLabel },
                   ],
                 },
               ],
