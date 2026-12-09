@@ -189,6 +189,7 @@ begin
  insert into public.customers(full_name,phone,marketing_opt_in)
  values(v_name,v_phone,false) on conflict(phone) do nothing;
  select * into v_customer from public.customers where phone=v_phone for update;
+ update public.customers set full_name=v_name where id=v_customer.id;
  insert into public.loyalty_accounts(customer_id,visits_count)
  values(v_customer.id,0) on conflict(customer_id) do nothing;
  select * into v_loyalty from public.loyalty_accounts where customer_id=v_customer.id;
@@ -266,6 +267,7 @@ begin
  select * into v_appt from public.appointments where id=p_appointment_id for update;
  if not found then raise exception 'La cita no existe.'; end if;
  if v_appt.status<>'confirmed' then raise exception 'Sólo se pueden completar citas confirmadas.'; end if;
+ if v_appt.start_at>now() then raise exception 'No se puede acreditar una cita antes de que ocurra.'; end if;
  insert into public.loyalty_accounts(customer_id,visits_count)
  values(v_appt.customer_id,0) on conflict(customer_id) do nothing;
  select * into v_loyalty from public.loyalty_accounts where customer_id=v_appt.customer_id for update;

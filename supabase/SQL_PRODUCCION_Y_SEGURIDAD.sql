@@ -47,7 +47,7 @@ returns table (
 language sql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
   select a.start_at, a.end_at, a.status
   from public.appointments a
   where a.status <> 'cancelled'
@@ -71,7 +71,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_clean_phone text;
   v_clean_name text;
@@ -219,8 +219,10 @@ begin
   );
 end $$;
 
-revoke all on function public.create_public_booking(text, text, uuid, timestamptz, boolean, uuid) from public;
-grant execute on function public.create_public_booking(text, text, uuid, timestamptz, boolean, uuid) to anon, authenticated;
+-- Reservas deshabilitadas durante esta migración intermedia.
+-- SQL_HARDENING_AND_RECIPIENTS crea la RPC OTP y concede sólo a authenticated.
+revoke all on function public.create_public_booking(text, text, uuid, timestamptz, boolean, uuid)
+from public, anon, authenticated;
 
 -- 8. ACTIVAR ROW LEVEL SECURITY (RLS) ESTRICTO EN TODAS LAS TABLAS
 alter table public.services enable row level security;
