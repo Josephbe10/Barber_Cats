@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import TurnstileCaptcha from './TurnstileCaptcha.vue'
 import {
   createBooking,
   fetchAppointmentsByDate,
@@ -12,11 +13,9 @@ import {
   isDateThursday,
   isThursdayService,
   isValidPhone,
-  lookupCustomerByPhone,
   normalizePhone,
   subscribeToAppointmentsChanges,
   type BookingResult,
-  type CustomerRecognition,
   type DateOption,
   type ServiceItem,
   type TimeSlot,
@@ -60,7 +59,8 @@ const selectedDate = ref<string>('')
 const selectedSlot = ref<TimeSlot | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
-const recognizedCustomer = ref<CustomerRecognition | null>(null)
+const whatsappServiceOptIn = ref(false)
+const captchaToken = ref('')
 
 const daySlots = ref<TimeSlot[]>([])
 const loadingSlots = ref(false)
@@ -148,14 +148,21 @@ async function initChat() {
   selectedSlot.value = null
   customerName.value = ''
   customerPhone.value = ''
-  recognizedCustomer.value = null
+  whatsappServiceOptIn.value = false
+  captchaToken.value = ''
   daySlots.value = []
   bookingResult.value = null
   step.value = 'service'
   dateOptions.value = getAvailableDates(28)
 
   if (activeServices.value.length === 0) {
-    internalServices.value = await fetchServices()
+    try {
+      internalServices.value = await fetchServices()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'No se pudo cargar el catálogo.'
+      await pushBotMessage(`${message} Intenta nuevamente más tarde o contacta directamente a Barber Cats.`)
+      return
+    }
   }
 
   await pushBotMessage(
@@ -171,14 +178,11 @@ async function loadSlotsForDate(dateStr: string) {
     const duration = selectedService.value?.duration_minutes ?? 30
     daySlots.value = generateDaySlots(dateStr, booked, duration)
   } catch (err) {
-    daySlots.value = generateDaySlots(
-      dateStr,
-      [],
-      selectedService.value?.duration_minutes ?? 30
-    )
+    // Si el RPC seguro falla, no mostrar horarios ficticiamente disponibles.
+    daySlots.value = []
     const msg =
       err instanceof Error ? err.message : 'No pude consultar los horarios.'
-    await pushBotMessage(`Aviso: ${msg}`)
+    await pushBotMessage(`No puedo confirmar la disponibilidad en este momento. ${msg}`)
   } finally {
     loadingSlots.value = false
     await scrollToBottom()
@@ -252,7 +256,7 @@ async function chooseSlot(slot: TimeSlot) {
 
   step.value = 'phone'
   await pushBotMessage(
-    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para ubicarte y sumar tus sellos:`
+    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para guardar tu reservación:`
   )
 }
 
@@ -333,26 +337,12 @@ async function handleSendText() {
       return
     }
     customerPhone.value = normalizePhone(raw)
-    const found = await lookupCustomerByPhone(customerPhone.value)
-    if (found) {
-      recognizedCustomer.value = found
-      customerName.value = found.customer.full_name
-      const visits = found.loyalty?.visits_count ?? 0
-      const rewardNote = found.loyalty?.free_cut_reward_available
-        ? ' ¡Además tienes un Corte Gratis desbloqueado!'
-        : found.loyalty?.facial_reward_available
-          ? ' ¡Además tienes un Facial Gratis desbloqueado!'
-          : ''
-      step.value = 'confirm'
-      await pushBotMessage(
-        `¡Qué gusto verte de nuevo, ${found.customer.full_name}! Gracias por regresar a The Barber Cats 🐱💈 Actualmente llevas ${visits}/10 sellos.${rewardNote} Revisa y confirma tu cita:`
-      )
-      return
-    }
-
+    // No consultamos clientes por teléfono sin verificar su titularidad.
+    // El número se usa únicamente para crear la reservación; el acceso a la
+    // tarjeta y a las citas se realiza después mediante OTP.
     step.value = 'name'
     await pushBotMessage(
-      '¡Bienvenido a The Barber Cats! Es un gusto atenderte. ¿Cuál es tu nombre completo para registrarte?'
+      '¡Gracias! Para registrar tu reservación, escribe tu nombre completo. Tu tarjeta de fidelidad y tus citas se consultan de forma privada verificando tu teléfono.'
     )
     return
   }
@@ -462,7 +452,8 @@ async function confirmBookingFromBot() {
     !selectedService.value ||
     !selectedDate.value ||
     !selectedSlot.value ||
-    submitting.value
+    submitting.value ||
+    !captchaToken.value
   ) {
     return
   }
@@ -474,14 +465,15 @@ async function confirmBookingFromBot() {
       service: selectedService.value,
       dateStr: selectedDate.value,
       timeValue: selectedSlot.value.value,
-      marketingOptIn: true,
+      marketingOptIn: false,
+      whatsappServiceOptIn: whatsappServiceOptIn.value,
+      captchaToken: captchaToken.value,
     })
     bookingResult.value = result
+    captchaToken.value = ''
     step.value = 'done'
     emit('booked', result)
-    const welcomeText = result.isReturningCustomer
-      ? `¡Gracias por regresar, ${result.customer.full_name}!`
-      : `¡Bienvenido a The Barber Cats, ${result.customer.full_name}!`
+    const welcomeText = `¡Gracias, ${result.customer.full_name}! Tu reservación quedó registrada.`
     await pushBotMessage(
       `${welcomeText} Tu cita quedó confirmada y bloqueada exclusivamente para ti el ${formatDateLong(selectedDate.value)} a las ${selectedSlot.value.label}.`,
       150
@@ -496,6 +488,8 @@ async function confirmBookingFromBot() {
     }
   } finally {
     submitting.value = false
+    // Turnstile tokens son de un solo uso; solicitar uno nuevo al reintentar.
+    captchaToken.value = ''
   }
 }
 
@@ -708,11 +702,16 @@ onUnmounted(() => {
               <dd>{{ formatPhoneDisplay(customerPhone) }}</dd>
             </div>
           </dl>
+          <TurnstileCaptcha v-model="captchaToken" action="barber_booking" />
+          <label class="chat-consent-check">
+            <input v-model="whatsappServiceOptIn" type="checkbox" />
+            <span>Acepto recibir un recordatorio de esta cita por WhatsApp. Es opcional y no me suscribe a promociones.</span>
+          </label>
           <div class="summary-actions">
             <button
               type="button"
               class="btn-primary"
-              :disabled="submitting"
+              :disabled="submitting || !captchaToken"
               @click="confirmBookingFromBot"
             >
               {{ submitting ? 'Guardando cita...' : 'Confirmar y agendar cita' }}
@@ -732,8 +731,7 @@ onUnmounted(() => {
         <div v-else-if="step === 'done' && bookingResult" class="done-card">
           <div class="done-badge">✓ Cita agendada y horario bloqueado</div>
           <p>
-            Tu cita está confirmada. Solo tú con tu número o administración puede
-            cancelarla.
+            Tu cita está confirmada. Para consultar o cancelar la reservación, verifica tu teléfono mediante un código SMS.
           </p>
           <p>El aviso al administrador se envía automáticamente cuando WhatsApp está configurado.</p>
           <div class="summary-actions">
@@ -1278,5 +1276,20 @@ onUnmounted(() => {
 .send-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.chat-consent-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin: 0.85rem 0;
+  color: var(--text-muted, #aaa);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+.chat-consent-check input {
+  flex: 0 0 auto;
+  margin-top: 0.2rem;
+  accent-color: var(--accent, #c99d67);
 }
 </style>
