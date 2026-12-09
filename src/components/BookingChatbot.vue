@@ -738,8 +738,8 @@ onUnmounted(() => {
         <div v-else-if="step === 'done' && bookingResult" class="done-card">
           <div class="done-badge">✓ Cita agendada y horario bloqueado</div>
           <p>
-            Tu cita está confirmada. Solo tú con tu número o administración puede
-            cancelarla.
+            Tu cita está confirmada. Para consultar o cancelar, verifica tu teléfono
+            por SMS desde tu tarjeta digital; el personal autorizado también puede ayudarte.
           </p>
           <p>El aviso al administrador se envía automáticamente cuando WhatsApp está configurado.</p>
           <div class="summary-actions">

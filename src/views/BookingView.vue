@@ -85,13 +85,15 @@ const visibleDateOptions = computed(() => {
   return dateOptions.value.slice(0, 14)
 })
 
-const timeSlots = computed<TimeSlot[]>(() =>
-  generateDaySlots(
+const timeSlots = computed<TimeSlot[]>(() => {
+  // Fail closed: si no se puede consultar Supabase, no mostrar horarios disponibles.
+  if (slotsError.value) return []
+  return generateDaySlots(
     selectedDate.value,
     dayAppointments.value,
     selectedService.value?.duration_minutes ?? 30
   )
-)
+})
 
 const groupedSlots = computed(() => {
   const groups: Array<{ label: TimeSlot['period']; items: TimeSlot[] }> = [
@@ -166,6 +168,7 @@ async function loadDayAvailability(dateStr: string) {
     slotsError.value =
       err instanceof Error ? err.message : 'Error al consultar disponibilidad.'
     dayAppointments.value = []
+    selectedTimeValue.value = ''
   } finally {
     loadingSlots.value = false
   }
