@@ -65,7 +65,6 @@ serve(async (req) => {
       db.from("notification_recipients").select("id, label, phone")
         .eq("is_active", true).eq("is_blocked", false).is("deleted_at", null)
         .not("consent_confirmed_at", "is", null)
-        .not("consent_confirmed_at", "is", null)
         .order("created_at", { ascending: true }),
     ]);
     if (customerRes.error) throw customerRes.error;
