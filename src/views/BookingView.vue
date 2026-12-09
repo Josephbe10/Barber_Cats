@@ -15,11 +15,11 @@ import {
   isDateThursday,
   isThursdayService,
   isValidPhone,
-  lookupCustomerByPhone,
+  requestCustomerPhoneOtp,
+  verifyCustomerPhoneOtp,
   SHOP_ADDRESS,
   subscribeToAppointmentsChanges,
   type BookingResult,
-  type CustomerRecognition,
   type DateOption,
   type PromotionItem,
   type ServiceItem,
@@ -42,13 +42,17 @@ const dayAppointments = ref<
 >([])
 const loadingSlots = ref(false)
 const slotsError = ref('')
+const pageLoadError = ref('')
 const selectedTimeValue = ref<string>('')
 
 const fullName = ref('')
 const phone = ref('')
-const marketingOptIn = ref(true)
-const recognizedCustomer = ref<CustomerRecognition | null>(null)
-const checkingPhone = ref(false)
+const phoneOtpSent = ref(false)
+const phoneVerified = ref(false)
+const phoneOtpCode = ref('')
+const phoneOtpLoading = ref(false)
+const phoneOtpError = ref('')
+const whatsappServiceOptIn = ref(false)
 
 const activePromos = ref<PromotionItem[]>([])
 const appliedPromoId = ref<string>('')
@@ -58,7 +62,6 @@ const submitError = ref('')
 const confirmedBooking = ref<BookingResult | null>(null)
 
 let unsubscribeRealtime: (() => void) | null = null
-let phoneLookupTimer: ReturnType<typeof setTimeout> | null = null
 
 const selectedService = computed(
   () =>
@@ -140,6 +143,7 @@ const canSubmit = computed(() => {
     Boolean(selectedSlotObj.value?.available) &&
     fullName.value.trim().length >= 2 &&
     isValidPhone(phone.value) &&
+    phoneVerified.value &&
     !submitting.value
   )
 })
@@ -208,8 +212,53 @@ function applyCustomDate() {
   confirmedBooking.value = null
 }
 
+async function handleSendPhoneCode() {
+  phoneOtpError.value = ''
+  if (!isValidPhone(phone.value)) {
+    phoneOtpError.value = 'Escribe primero un teléfono mexicano válido.'
+    return
+  }
+  phoneOtpLoading.value = true
+  try {
+    await requestCustomerPhoneOtp(phone.value)
+    phoneOtpSent.value = true
+    phoneVerified.value = false
+    phoneOtpCode.value = ''
+  } catch (err) {
+    phoneOtpError.value = err instanceof Error ? err.message : 'No se pudo enviar el código SMS.'
+  } finally {
+    phoneOtpLoading.value = false
+  }
+}
+
+async function handleVerifyPhoneCode() {
+  phoneOtpError.value = ''
+  phoneOtpLoading.value = true
+  try {
+    await verifyCustomerPhoneOtp(phone.value, phoneOtpCode.value)
+    phoneVerified.value = true
+    phoneOtpCode.value = ''
+  } catch (err) {
+    phoneVerified.value = false
+    phoneOtpError.value = err instanceof Error ? err.message : 'No se pudo verificar el código.'
+  } finally {
+    phoneOtpLoading.value = false
+  }
+}
+
+watch(phone, () => {
+  phoneVerified.value = false
+  phoneOtpSent.value = false
+  phoneOtpCode.value = ''
+  phoneOtpError.value = ''
+})
+
 async function handleSubmitBooking() {
   if (!selectedService.value || !selectedSlotObj.value) return
+  if (!phoneVerified.value) {
+    submitError.value = 'Verifica tu teléfono por SMS antes de confirmar la cita.'
+    return
+  }
   submitError.value = ''
   submitting.value = true
   try {
@@ -219,7 +268,8 @@ async function handleSubmitBooking() {
       service: selectedService.value,
       dateStr: selectedDate.value,
       timeValue: selectedSlotObj.value.value,
-      marketingOptIn: marketingOptIn.value,
+      marketingOptIn: false,
+      whatsappServiceOptIn: whatsappServiceOptIn.value,
       promoId: appliedPromo.value?.id ?? null,
       promoPriceOverride:
         appliedPromo.value && typeof appliedPromo.value.promo_price === 'number'
@@ -246,33 +296,13 @@ function resetForNewBooking() {
   confirmedBooking.value = null
   submitError.value = ''
   selectedTimeValue.value = ''
+  whatsappServiceOptIn.value = false
 }
 
 function goToLoyalty() {
   const tel = confirmedBooking.value?.customer.phone ?? ''
   void router.push({ path: '/tarjeta', query: tel ? { tel } : undefined })
 }
-
-watch(phone, (newVal) => {
-  if (phoneLookupTimer) clearTimeout(phoneLookupTimer)
-  recognizedCustomer.value = null
-  if (!isValidPhone(newVal)) return
-
-  phoneLookupTimer = setTimeout(async () => {
-    checkingPhone.value = true
-    try {
-      const match = await lookupCustomerByPhone(newVal)
-      if (match) {
-        recognizedCustomer.value = match
-        if (!fullName.value.trim()) {
-          fullName.value = match.customer.full_name
-        }
-      }
-    } finally {
-      checkingPhone.value = false
-    }
-  }, 300)
-})
 
 watch(selectedDate, (newDate) => {
   void loadDayAvailability(newDate)
@@ -302,31 +332,34 @@ watch(
 )
 
 onMounted(async () => {
-  const [loadedServices, promoRes] = await Promise.all([
-    fetchServices(),
-    fetchActivePromotions(),
-  ])
-  services.value = loadedServices
-  activePromos.value = promoRes.promotions
-  if (services.value[0]) {
-    selectedServiceId.value = services.value[0].id
-  }
-  applyPromoFromQuery()
-  await loadDayAvailability(selectedDate.value)
+  pageLoadError.value = ''
+  try {
+    const [loadedServices, promoRes] = await Promise.all([
+      fetchServices(),
+      fetchActivePromotions(),
+    ])
+    services.value = loadedServices
+    activePromos.value = promoRes.promotions
+    if (services.value[0]) selectedServiceId.value = services.value[0].id
+    applyPromoFromQuery()
+    await loadDayAvailability(selectedDate.value)
 
-  unsubscribeRealtime = subscribeToAppointmentsChanges(() => {
-    void loadDayAvailability(selectedDate.value)
-  })
+    unsubscribeRealtime = subscribeToAppointmentsChanges(() => {
+      void loadDayAvailability(selectedDate.value)
+    })
+  } catch (error) {
+    pageLoadError.value = error instanceof Error ? error.message : 'No se pudo iniciar el sistema de reservaciones.'
+  }
 })
 
 onUnmounted(() => {
   unsubscribeRealtime?.()
-  if (phoneLookupTimer) clearTimeout(phoneLookupTimer)
 })
 </script>
 
 <template>
   <section class="booking-page">
+    <div v-if="pageLoadError" class="error-box" role="alert">{{ pageLoadError }}</div>
     <!-- Hero con identidad oficial The Barber Cats -->
     <header class="hero-banner">
       <div class="hero-left">
@@ -401,8 +434,8 @@ onUnmounted(() => {
             Estudiantes, el bot solo habilita los días jueves.
           </li>
           <li>
-            <strong>3. Reconocimiento automático:</strong> Al escribir tu número,
-            te saludamos por tu nombre y sumamos a tu tarjeta de 10 sellos.
+            <strong>3. Privacidad:</strong> El teléfono se usa para guardar la cita.
+            La tarjeta y el historial sólo se muestran después de verificarlo con un código.
           </li>
         </ul>
       </aside>
@@ -414,13 +447,7 @@ onUnmounted(() => {
         <div class="barber-pole-bar" />
         <div class="confirmation-body">
           <span class="success-pill">✓ RESERVACIÓN CONFIRMADA Y BLOQUEADA</span>
-          <h2>
-            {{
-              confirmedBooking.isReturningCustomer
-                ? `¡Gracias por regresar, ${confirmedBooking.customer.full_name}!`
-                : `¡Te esperamos, ${confirmedBooking.customer.full_name}!`
-            }}
-          </h2>
+          <h2>¡Gracias, {{ confirmedBooking.customer.full_name }}! Tu cita está reservada.</h2>
           <p class="confirm-sub">
             Tu lugar ya quedó apartado exclusivamente para ti en
             <strong>The Barber Cats</strong>. Nadie más puede tomar ese horario a
@@ -448,7 +475,7 @@ onUnmounted(() => {
 
           <div class="confirm-actions">
             <p class="automatic-notice">
-              Tu reservación quedó guardada. El aviso al administrador se envía automáticamente cuando la integración de WhatsApp está activa.
+              Tu reservación quedó guardada. El aviso al equipo de Barber Cats se enviará a los números activos del panel cuando WhatsApp esté configurado.
             </p>
             <button type="button" class="btn-secondary" @click="goToLoyalty">
               Ver mi Tarjeta de Fidelidad
@@ -623,7 +650,7 @@ onUnmounted(() => {
                 <span class="step-num">4</span>
                 <div>
                   <h2>Tus datos y confirmación</h2>
-                  <p>Si ya nos visitaste, te reconocemos por tu número</p>
+                  <p>Ingresa tus datos para registrar tu cita</p>
                 </div>
               </div>
 
@@ -651,7 +678,7 @@ onUnmounted(() => {
               </div>
 
               <label class="field">
-                <span>WhatsApp / Teléfono (10 dígitos)</span>
+                <span>Teléfono para tu reservación (10 dígitos)</span>
                 <input
                   v-model="phone"
                   type="tel"
@@ -659,21 +686,19 @@ onUnmounted(() => {
                   required
                 />
               </label>
-
-              <div v-if="checkingPhone" class="recognition-note">
-                Buscando tu historial de cliente...
+              <div class="otp-verification">
+                <button type="button" class="btn-secondary" :disabled="phoneOtpLoading || phoneVerified" @click="handleSendPhoneCode">
+                  {{ phoneVerified ? 'Teléfono verificado' : phoneOtpLoading ? 'Enviando código...' : phoneOtpSent ? 'Reenviar código SMS' : 'Verificar teléfono por SMS' }}
+                </button>
+                <div v-if="phoneOtpSent && !phoneVerified" class="otp-code-row">
+                  <input v-model="phoneOtpCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Código de 6 dígitos" />
+                  <button type="button" class="btn-secondary" :disabled="phoneOtpLoading || phoneOtpCode.trim().length !== 6" @click="handleVerifyPhoneCode">
+                    {{ phoneOtpLoading ? 'Verificando...' : 'Confirmar código' }}
+                  </button>
+                </div>
+                <p v-if="phoneVerified" class="privacy-note">✓ Número verificado. Ya puedes confirmar tu reservación.</p>
+                <p v-if="phoneOtpError" class="error-box">{{ phoneOtpError }}</p>
               </div>
-              <div v-else-if="recognizedCustomer" class="recognition-box">
-                <strong>
-                  ¡Qué gusto verte de nuevo, {{ recognizedCustomer.customer.full_name }}!
-                </strong>
-                <span>
-                  Gracias por regresar a The Barber Cats 🐱💈 · Llevas
-                  <strong>{{ recognizedCustomer.loyalty?.visits_count ?? 0 }}/10</strong>
-                  sellos.
-                </span>
-              </div>
-
               <label class="field">
                 <span>Nombre completo</span>
                 <input
@@ -684,10 +709,12 @@ onUnmounted(() => {
                 />
               </label>
 
-              <label class="checkbox-field">
-                <input v-model="marketingOptIn" type="checkbox" />
-                <span>Recibir alertas de promociones y recordatorios de cita</span>
+              <label class="consent-check">
+                <input v-model="whatsappServiceOptIn" type="checkbox" />
+                <span>Acepto recibir un recordatorio de esta cita por WhatsApp. Es opcional y no me suscribe a promociones.</span>
               </label>
+
+              <p class="privacy-note">La reservación no te suscribe automáticamente a publicidad. Podrás aceptar o retirar el consentimiento de promociones desde tu tarjeta digital después de verificar tu teléfono.</p>
 
               <div v-if="submitError" class="error-box">{{ submitError }}</div>
 
@@ -700,8 +727,9 @@ onUnmounted(() => {
               </button>
 
               <p class="privacy-note">
-                El horario se bloquea al confirmar. Puedes cancelar tu cita en el
-                apartado <strong>Tarjeta de Fidelidad</strong> con tu número.
+                Tu cita se guarda al confirmar. Para consultar tu tarjeta o cancelar
+                una reservación, verifica que eres titular del teléfono mediante un
+                código de un solo uso.
               </p>
             </form>
           </aside>
@@ -1522,5 +1550,22 @@ onUnmounted(() => {
   .location-card {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+</style>
+
+<style scoped>
+.consent-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  margin: 0.9rem 0;
+  color: var(--text-muted, #aaa);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+.consent-check input {
+  flex: 0 0 auto;
+  margin-top: 0.2rem;
+  accent-color: var(--accent, #c99d67);
 }
 </style>
