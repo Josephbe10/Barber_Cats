@@ -12,17 +12,17 @@ import {
   isDateThursday,
   isThursdayService,
   isValidPhone,
-  lookupCustomerByPhone,
   normalizePhone,
+  requestCustomerPhoneOtp,
+  verifyCustomerPhoneOtp,
   subscribeToAppointmentsChanges,
   type BookingResult,
-  type CustomerRecognition,
   type DateOption,
   type ServiceItem,
   type TimeSlot,
 } from '../services/barberService'
 
-type ChatStep = 'service' | 'date' | 'time' | 'phone' | 'name' | 'confirm' | 'done'
+type ChatStep = 'service' | 'date' | 'time' | 'phone' | 'otp' | 'name' | 'confirm' | 'done'
 
 interface ChatMessage {
   id: number
@@ -60,7 +60,8 @@ const selectedDate = ref<string>('')
 const selectedSlot = ref<TimeSlot | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
-const recognizedCustomer = ref<CustomerRecognition | null>(null)
+const customerPhoneVerified = ref(false)
+const whatsappServiceOptIn = ref(false)
 
 const daySlots = ref<TimeSlot[]>([])
 const loadingSlots = ref(false)
@@ -148,14 +149,21 @@ async function initChat() {
   selectedSlot.value = null
   customerName.value = ''
   customerPhone.value = ''
-  recognizedCustomer.value = null
+  customerPhoneVerified.value = false
+  whatsappServiceOptIn.value = false
   daySlots.value = []
   bookingResult.value = null
   step.value = 'service'
   dateOptions.value = getAvailableDates(28)
 
   if (activeServices.value.length === 0) {
-    internalServices.value = await fetchServices()
+    try {
+      internalServices.value = await fetchServices()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'No se pudo cargar el catálogo.'
+      await pushBotMessage(`${message} Intenta nuevamente más tarde o contacta directamente a Barber Cats.`)
+      return
+    }
   }
 
   await pushBotMessage(
@@ -171,14 +179,11 @@ async function loadSlotsForDate(dateStr: string) {
     const duration = selectedService.value?.duration_minutes ?? 30
     daySlots.value = generateDaySlots(dateStr, booked, duration)
   } catch (err) {
-    daySlots.value = generateDaySlots(
-      dateStr,
-      [],
-      selectedService.value?.duration_minutes ?? 30
-    )
+    // Si el RPC seguro falla, no mostrar horarios ficticiamente disponibles.
+    daySlots.value = []
     const msg =
       err instanceof Error ? err.message : 'No pude consultar los horarios.'
-    await pushBotMessage(`Aviso: ${msg}`)
+    await pushBotMessage(`No puedo confirmar la disponibilidad en este momento. ${msg}`)
   } finally {
     loadingSlots.value = false
     await scrollToBottom()
@@ -252,7 +257,7 @@ async function chooseSlot(slot: TimeSlot) {
 
   step.value = 'phone'
   await pushBotMessage(
-    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para ubicarte y sumar tus sellos:`
+    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para guardar tu reservación:`
   )
 }
 
@@ -327,33 +332,30 @@ async function handleSendText() {
   if (step.value === 'phone') {
     pushUserMessage(raw)
     if (!isValidPhone(raw)) {
-      await pushBotMessage(
-        'Ese número parece incompleto. Escribe al menos 10 dígitos (ej. 5512345678).'
-      )
+      await pushBotMessage('Ese número parece incompleto. Escribe un teléfono mexicano válido de 10 dígitos.')
       return
     }
     customerPhone.value = normalizePhone(raw)
-    const found = await lookupCustomerByPhone(customerPhone.value)
-    if (found) {
-      recognizedCustomer.value = found
-      customerName.value = found.customer.full_name
-      const visits = found.loyalty?.visits_count ?? 0
-      const rewardNote = found.loyalty?.free_cut_reward_available
-        ? ' ¡Además tienes un Corte Gratis desbloqueado!'
-        : found.loyalty?.facial_reward_available
-          ? ' ¡Además tienes un Facial Gratis desbloqueado!'
-          : ''
-      step.value = 'confirm'
-      await pushBotMessage(
-        `¡Qué gusto verte de nuevo, ${found.customer.full_name}! Gracias por regresar a The Barber Cats 🐱💈 Actualmente llevas ${visits}/10 sellos.${rewardNote} Revisa y confirma tu cita:`
-      )
-      return
+    try {
+      await requestCustomerPhoneOtp(customerPhone.value)
+      step.value = 'otp'
+      await pushBotMessage('Te envié un código SMS de 6 dígitos. Escríbelo aquí para verificar que eres titular del número.')
+    } catch (err) {
+      await pushBotMessage(err instanceof Error ? err.message : 'No se pudo enviar el código SMS.')
     }
+    return
+  }
 
-    step.value = 'name'
-    await pushBotMessage(
-      '¡Bienvenido a The Barber Cats! Es un gusto atenderte. ¿Cuál es tu nombre completo para registrarte?'
-    )
+  if (step.value === 'otp') {
+    pushUserMessage(raw)
+    try {
+      await verifyCustomerPhoneOtp(customerPhone.value, raw)
+      customerPhoneVerified.value = true
+      step.value = 'name'
+      await pushBotMessage('¡Teléfono verificado! Ahora escribe tu nombre completo para continuar.')
+    } catch (err) {
+      await pushBotMessage(err instanceof Error ? err.message : 'No se pudo verificar el código. Intenta nuevamente.')
+    }
     return
   }
 
@@ -462,6 +464,7 @@ async function confirmBookingFromBot() {
     !selectedService.value ||
     !selectedDate.value ||
     !selectedSlot.value ||
+    !customerPhoneVerified.value ||
     submitting.value
   ) {
     return
@@ -474,14 +477,13 @@ async function confirmBookingFromBot() {
       service: selectedService.value,
       dateStr: selectedDate.value,
       timeValue: selectedSlot.value.value,
-      marketingOptIn: true,
+      marketingOptIn: false,
+      whatsappServiceOptIn: whatsappServiceOptIn.value,
     })
     bookingResult.value = result
     step.value = 'done'
     emit('booked', result)
-    const welcomeText = result.isReturningCustomer
-      ? `¡Gracias por regresar, ${result.customer.full_name}!`
-      : `¡Bienvenido a The Barber Cats, ${result.customer.full_name}!`
+    const welcomeText = `¡Gracias, ${result.customer.full_name}! Tu reservación quedó registrada.`
     await pushBotMessage(
       `${welcomeText} Tu cita quedó confirmada y bloqueada exclusivamente para ti el ${formatDateLong(selectedDate.value)} a las ${selectedSlot.value.label}.`,
       150
@@ -708,6 +710,10 @@ onUnmounted(() => {
               <dd>{{ formatPhoneDisplay(customerPhone) }}</dd>
             </div>
           </dl>
+          <label class="chat-consent-check">
+            <input v-model="whatsappServiceOptIn" type="checkbox" />
+            <span>Acepto recibir un recordatorio de esta cita por WhatsApp. Es opcional y no me suscribe a promociones.</span>
+          </label>
           <div class="summary-actions">
             <button
               type="button"
@@ -732,8 +738,8 @@ onUnmounted(() => {
         <div v-else-if="step === 'done' && bookingResult" class="done-card">
           <div class="done-badge">✓ Cita agendada y horario bloqueado</div>
           <p>
-            Tu cita está confirmada. Solo tú con tu número o administración puede
-            cancelarla.
+            Tu cita está confirmada. Para consultar o cancelar, verifica tu teléfono
+            por SMS desde tu tarjeta digital; el personal autorizado también puede ayudarte.
           </p>
           <p>El aviso al administrador se envía automáticamente cuando WhatsApp está configurado.</p>
           <div class="summary-actions">
@@ -755,9 +761,11 @@ onUnmounted(() => {
         :placeholder="
           step === 'phone'
             ? 'Escribe tu teléfono (10 dígitos)...'
-            : step === 'name'
-              ? 'Escribe tu nombre completo...'
-              : 'Ej: Corte mañana a las 4 pm...'
+            : step === 'otp'
+              ? 'Escribe el código SMS de 6 dígitos...'
+              : step === 'name'
+                ? 'Escribe tu nombre completo...'
+                : 'Ej: Corte mañana a las 4 pm...'
         "
         :disabled="submitting || step === 'confirm' || step === 'done'"
       />
@@ -1278,5 +1286,20 @@ onUnmounted(() => {
 .send-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.chat-consent-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin: 0.85rem 0;
+  color: var(--text-muted, #aaa);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+.chat-consent-check input {
+  flex: 0 0 auto;
+  margin-top: 0.2rem;
+  accent-color: var(--accent, #c99d67);
 }
 </style>
