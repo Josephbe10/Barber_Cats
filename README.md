@@ -213,7 +213,7 @@ Configura los dominios reales en `BOOKING_ALLOWED_ORIGINS`, `BOOKING_ALLOWED_HOS
 - WhatsApp Cloud API requiere una cuenta Meta correctamente configurada, número remitente habilitado, token válido y plantillas aprobadas. El teléfono remitente y los teléfonos que reciben avisos son distintos.
 - Los envíos externos pueden ser aceptados por Meta y fallar después en la entrega; revisa logs y estado de mensajes, no sólo la respuesta de la API.
 - El catálogo de servicios se modifica actualmente desde Supabase, no desde el dashboard.
-- La agenda es de un solo calendario; no tiene asignación multi-barbero.
+- La agenda es de un solo calendario; no tiene asignación multi-barbero. El horizonte máximo de reserva es de 60 días.
 - Horarios, dirección y coordenadas del local deben confirmarse con Barber Cats.
 - La casilla de recordatorio es una declaración de consentimiento, no comprueba por sí sola que quien reserva sea titular del teléfono. Para eliminar ese riesgo, exige OTP en el proceso de reserva antes de habilitar recordatorios.
 - No existe envío masivo automatizado de promociones ni chatbot entrante de WhatsApp.

@@ -152,15 +152,25 @@ create unique index if not exists loyalty_accounts_customer_unique_idx on public
 
 create or replace function public.get_booked_slots(p_date date)
 returns table(start_at timestamptz,end_at timestamptz,status text)
-language sql stable security definer
+language plpgsql stable security definer
 set search_path=pg_catalog,public,auth,pg_temp
-as $$
+as $
+declare
+ v_today_local date := (now() at time zone 'America/Mexico_City')::date;
+begin
+ -- La disponibilidad pública sólo revela ocupación dentro del horizonte de reserva.
+ if p_date is null or p_date < v_today_local or p_date > v_today_local + 60 then
+  return;
+ end if;
+
+ return query
  select a.start_at,a.end_at,a.status::text
  from public.appointments a
  where a.status<>'cancelled'
  and (a.start_at at time zone 'America/Mexico_City')::date=p_date
  order by a.start_at;
-$$;
+end;
+$;
 revoke all on function public.get_booked_slots(date) from public;
 grant execute on function public.get_booked_slots(date) to anon,authenticated;
 
@@ -200,6 +210,9 @@ begin
  v_end:=v_start+make_interval(mins=>v_service.duration_minutes);
  v_local_start:=v_start at time zone 'America/Mexico_City';
  v_local_end:=v_end at time zone 'America/Mexico_City';
+ if v_local_start::date > (now() at time zone 'America/Mexico_City')::date + 60 then
+  raise exception 'Las reservaciones sólo están disponibles hasta 60 días adelante.';
+ end if;
  if v_local_start::time<time '10:00' or v_local_end::time>time '21:00'
  or v_local_start::date<>v_local_end::date
  then raise exception 'El servicio debe comenzar y terminar dentro del horario de 10:00 a 21:00.'; end if;
