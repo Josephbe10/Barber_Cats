@@ -29,6 +29,18 @@ export interface Customer {
   phone: string
   marketing_opt_in: boolean
   created_at: string
+  /** Archivo reversible (SQL_ADMIN_CLIENTES_REPORTES.sql); null = activo. */
+  archived_at?: string | null
+  archived_reason?: string | null
+}
+
+export interface DashboardReset {
+  id: string
+  reset_at: string
+  period_start: string | null
+  summary: Record<string, unknown>
+  created_by: string | null
+  created_at: string
 }
 
 export interface LoyaltyAccount {
@@ -737,6 +749,10 @@ export interface AdminOverviewData {
   securityRpcReady: boolean
   /** false si aún no se ejecutó supabase/SQL_TARJETA_QR.sql en Supabase. */
   loyaltyQrReady: boolean
+  /** Cortes de contadores, del más reciente al más antiguo. */
+  dashboardResets: DashboardReset[]
+  /** false si aún no se ejecutó supabase/SQL_ADMIN_CLIENTES_REPORTES.sql. */
+  adminReportsReady: boolean
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewData> {
@@ -749,6 +765,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     promoRes,
     rpcProbe,
     tokenRes,
+    resetsRes,
   ] = await Promise.all([
     fetchAllAdminAppointments(),
     fetchAllAdminCustomers(),
@@ -767,6 +784,11 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     supabase
       .from('loyalty_card_tokens')
       .select('customer_id, updated_at'),
+    supabase
+      .from('dashboard_resets')
+      .select('*')
+      .order('reset_at', { ascending: false })
+      .limit(24),
   ])
 
   if (loyErr) throw new Error(`Error al cargar tarjetas: ${loyErr.message}`)
@@ -814,7 +836,110 @@ export async function fetchAdminOverview(): Promise<AdminOverviewData> {
     promotionsTableMissing: promoRes.tableMissing,
     securityRpcReady: !rpcProbe.error,
     loyaltyQrReady: !tokenRes.error,
+    dashboardResets: resetsRes.error
+      ? []
+      : ((resetsRes.data ?? []) as DashboardReset[]),
+    adminReportsReady: !resetsRes.error,
   }
+}
+
+/* ==================== CLIENTES: ARCHIVO Y CORTES ====================
+ * Requieren supabase/SQL_ADMIN_CLIENTES_REPORTES.sql. Sin ese SQL las
+ * funciones fallan con un mensaje claro: nunca se finge persistencia
+ * local, porque Karen podría perder el corte al cambiar de equipo.
+ */
+
+const ADMIN_REPORTS_SQL_HINT =
+  'Falta ejecutar supabase/SQL_ADMIN_CLIENTES_REPORTES.sql en Supabase (SQL Editor) para activar archivo de clientes y reinicio de contadores.'
+
+export async function archiveCustomer(
+  customerId: string,
+  cancelFuture: boolean,
+  reason?: string
+): Promise<{ futureCancelled: number }> {
+  const { data, error } = await supabase.rpc('admin_archive_customer', {
+    p_customer_id: customerId,
+    p_cancel_future: cancelFuture,
+    p_reason: reason?.trim() || null,
+  })
+  if (error) {
+    throw new Error(
+      /admin_archive_customer|archived_at/.test(error.message)
+        ? ADMIN_REPORTS_SQL_HINT
+        : error.message
+    )
+  }
+  const row = (data ?? {}) as { future_cancelled?: number }
+  return { futureCancelled: Number(row.future_cancelled ?? 0) }
+}
+
+export async function restoreCustomer(customerId: string): Promise<void> {
+  const { error } = await supabase.rpc('admin_restore_customer', {
+    p_customer_id: customerId,
+  })
+  if (error) {
+    throw new Error(
+      /admin_restore_customer|archived_at/.test(error.message)
+        ? ADMIN_REPORTS_SQL_HINT
+        : error.message
+    )
+  }
+}
+
+export async function deleteCustomerIfNoHistory(
+  customerId: string
+): Promise<void> {
+  const { error } = await supabase.rpc(
+    'admin_delete_customer_if_no_history',
+    { p_customer_id: customerId }
+  )
+  if (error) {
+    throw new Error(
+      /admin_delete_customer/.test(error.message)
+        ? ADMIN_REPORTS_SQL_HINT
+        : error.message
+    )
+  }
+}
+
+export async function createDashboardReset(input: {
+  periodStartIso: string | null
+  summary: Record<string, unknown>
+  createdBy: string | null
+}): Promise<DashboardReset> {
+  const { data, error } = await supabase
+    .from('dashboard_resets')
+    .insert({
+      period_start: input.periodStartIso,
+      summary: input.summary,
+      created_by: input.createdBy,
+    })
+    .select('*')
+    .single()
+  if (error || !data) {
+    throw new Error(
+      error && /dashboard_resets/.test(error.message)
+        ? ADMIN_REPORTS_SQL_HINT
+        : (error?.message ?? 'No se pudo guardar el corte de contadores.')
+    )
+  }
+  return data as DashboardReset
+}
+
+/** Texto exacto del mensaje QR por WhatsApp: incluye la URL privada. */
+export function buildLoyaltyQrWhatsAppText(input: {
+  customerName: string
+  link: string
+  stamps: number
+  completedCards: number
+}): string {
+  return [
+    `¡Hola ${input.customerName}! 🐱💈`,
+    'Esta es tu tarjeta privada de fidelidad de *The Barber Cats*.',
+    `⭐ Sellos actuales: ${input.stamps}/10 · Tarjetas completadas: ${input.completedCards}`,
+    `Este es tu código/enlace privado de tarjeta de fidelidad: ${input.link}`,
+    'Guárdalo y no lo compartas; muéstralo en tu próxima visita para consultar tus sellos y recompensas.',
+  ].join('\n')
 }
 
 const ADMIN_OVERVIEW_PAGE_SIZE = 1000

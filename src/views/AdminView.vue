@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import QRCode from 'qrcode'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
@@ -10,22 +10,25 @@ import {
   buildWhatsAppLoyaltyLink,
   buildWhatsAppPromoLink,
   buildWhatsAppUrl,
+  archiveCustomer,
+  buildLoyaltyQrWhatsAppText,
   cancelAppointment,
+  createDashboardReset,
+  deleteCustomerIfNoHistory,
   completeAppointmentAndAddStamp,
   createPromotion,
-  DAILY_TOTAL_SLOTS,
   deletePromotion,
   fetchAdminOverview,
   formatDateLong,
   formatDateTimeShort,
   formatPhoneDisplay,
   formatTimeFromIso,
-  getMexicoHour,
   isValidPhone,
   issueLoyaltyCardToken,
   revokeLoyaltyCardToken,
   PRODUCTION_SECURITY_SQL,
   redeemReward,
+  restoreCustomer,
   subscribeToAllBusinessChanges,
   togglePromotionActive,
   toMexicoDateStr,
@@ -34,6 +37,13 @@ import {
   type CustomerWithLoyalty,
   type PromotionItem,
 } from '../services/barberService'
+import {
+  buildReportCsv,
+  computeBusinessReport,
+  reportCsvFilename,
+  reportRangeFor,
+  type ReportPeriodKey,
+} from '../lib/adminReports'
 
 const session = ref<Session | null>(null)
 const authLoading = ref(true)
@@ -42,7 +52,40 @@ const password = ref('')
 const authError = ref('')
 const signingIn = ref(false)
 
-const activeTab = ref<'dashboard' | 'appointments' | 'promos' | 'customers' | 'events'>('dashboard')
+type AdminSection = 'dashboard' | 'appointments' | 'promos' | 'customers' | 'events'
+const activeTab = ref<AdminSection>('dashboard')
+const menuOpen = ref(false)
+const menuButtonRef = ref<HTMLButtonElement | null>(null)
+const menuCloseRef = ref<HTMLButtonElement | null>(null)
+const sectionLabels: Record<AdminSection, string> = {
+  dashboard: 'Dashboard',
+  appointments: 'Citas',
+  promos: 'Promociones',
+  customers: 'Clientes',
+  events: 'Eventos',
+}
+const currentSectionLabel = computed(() => sectionLabels[activeTab.value])
+
+async function openMenu() {
+  menuOpen.value = true
+  document.body.style.overflow = 'hidden'
+  await nextTick()
+  menuCloseRef.value?.focus()
+}
+function closeMenu(returnFocus = true) {
+  if (!menuOpen.value) return
+  menuOpen.value = false
+  document.body.style.overflow = ''
+  if (returnFocus) menuButtonRef.value?.focus()
+}
+function goToSection(section: AdminSection) {
+  activeTab.value = section
+  closeMenu(false)
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+function handleMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') closeMenu()
+}
 const loadingData = ref(false)
 const lastSyncLabel = ref('')
 const actionLoadingId = ref<string | null>(null)
@@ -53,6 +96,8 @@ const dateFilter = ref<'today' | 'all' | 'custom'>('today')
 const customFilterDate = ref(toMexicoDateStr(new Date()))
 const statusFilter = ref<'all' | 'confirmed' | 'completed' | 'cancelled'>('all')
 const customerSearch = ref('')
+const customerFilter = ref<'active' | 'archived' | 'all'>('active')
+const reportPeriod = ref<ReportPeriodKey>('month')
 
 // Formulario de promociones del día
 const promoTitle = ref('')
@@ -77,6 +122,8 @@ const overview = ref<AdminOverviewData>({
   promotionsTableMissing: false,
   securityRpcReady: true,
   loyaltyQrReady: false,
+  dashboardResets: [],
+  adminReportsReady: false,
 })
 
 // QR privado recién generado: el token solo existe en memoria del panel,
@@ -87,6 +134,8 @@ const issuedQr = ref<{
   customerPhone: string
   link: string
   qrDataUrl: string
+  stamps: number
+  completedCards: number
 } | null>(null)
 
 let unsubscribeRealtime: (() => void) | null = null
@@ -121,19 +170,42 @@ const todayAppointmentsList = computed(() =>
 
 const upcomingConfirmedList = computed(() =>
   overview.value.appointments
-    .filter((a) => a.status === 'confirmed')
+    .filter((a) => a.status === 'confirmed' && !a.customer?.archived_at)
     .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())
 )
 
+const activeCustomersList = computed(() =>
+  overview.value.customers.filter((c) => !c.archived_at)
+)
+const archivedCustomersList = computed(() =>
+  overview.value.customers.filter((c) => c.archived_at)
+)
+
 const filteredCustomers = computed(() => {
+  const base =
+    customerFilter.value === 'active'
+      ? activeCustomersList.value
+      : customerFilter.value === 'archived'
+        ? archivedCustomersList.value
+        : overview.value.customers
   const q = customerSearch.value.trim().toLowerCase()
-  if (!q) return overview.value.customers
-  return overview.value.customers.filter(
+  if (!q) return base
+  return base.filter(
     (c) =>
       c.full_name.toLowerCase().includes(q) ||
       c.phone.toLowerCase().includes(q)
   )
 })
+
+function futureConfirmedOf(customerId: string): number {
+  const nowMs = Date.now()
+  return overview.value.appointments.filter(
+    (a) =>
+      a.customer_id === customerId &&
+      a.status === 'confirmed' &&
+      new Date(a.start_at).getTime() > nowMs
+  ).length
+}
 
 function completedCardsOf(cust: CustomerWithLoyalty): number {
   const stored = cust.loyalty?.completed_cards_count
@@ -147,7 +219,7 @@ function completedCardsOf(cust: CustomerWithLoyalty): number {
 }
 
 const optedInContacts = computed(() =>
-  overview.value.customers.filter((c) => c.marketing_opt_in)
+  overview.value.customers.filter((c) => c.marketing_opt_in && !c.archived_at)
 )
 
 const activePromosList = computed(() =>
@@ -175,120 +247,38 @@ const demoWhatsAppHref = computed(() => {
   return buildWhatsAppUrl(demoTargetPhone.value, demoPreviewMessage.value)
 })
 
-const businessStats = computed(() => {
-  const today = todayStr.value
-  const [yStr, mStr, dStr] = today.split('-')
-  const baseUtc = Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr), 12, 0, 0)
-  const weekAgoStr = toMexicoDateStr(new Date(baseUtc - 7 * 86400_000))
-  const monthPrefix = `${yStr}-${mStr}`
+const lastResetAt = computed(
+  () => overview.value.dashboardResets[0]?.reset_at ?? null
+)
 
-  const appts = overview.value.appointments
-  const todayAppts = appts.filter((a) => toMexicoDateStr(a.start_at) === today)
-  const todayActive = todayAppts.filter((a) => a.status !== 'cancelled')
-  const todayCompleted = todayAppts.filter((a) => a.status === 'completed')
-  const todayConfirmed = todayAppts.filter((a) => a.status === 'confirmed')
+const report = computed(() =>
+  computeBusinessReport({
+    appointments: overview.value.appointments,
+    customers: overview.value.customers,
+    events: overview.value.events,
+    range: reportRangeFor(reportPeriod.value, new Date(), lastResetAt.value),
+    now: new Date(),
+  })
+)
 
-  const todayRevenue = todayCompleted.reduce(
-    (sum, a) => sum + Number(a.final_price || 0),
-    0
-  )
-  const todayPendingRevenue = todayConfirmed.reduce(
-    (sum, a) => sum + Number(a.final_price || 0),
-    0
-  )
-  const todayOccupancyPct = Math.min(
-    100,
-    Math.round((todayActive.length / DAILY_TOTAL_SLOTS) * 100)
-  )
+const periodOptions: { key: ReportPeriodKey; label: string }[] = [
+  { key: 'today', label: 'Hoy' },
+  { key: 'week', label: 'Esta semana' },
+  { key: 'month', label: 'Este mes' },
+  { key: 'sinceReset', label: 'Desde el último reinicio' },
+  { key: 'all', label: 'Todo' },
+]
 
-  const completedAll = appts.filter((a) => a.status === 'completed')
-  const cancelledAll = appts.filter((a) => a.status === 'cancelled')
+function money(value: number): string {
+  return `$${Math.round(value).toLocaleString('es-MX')}`
+}
 
-  const weekRevenue = appts
-    .filter((a) => {
-      const d = toMexicoDateStr(a.start_at)
-      return a.status !== 'cancelled' && d >= weekAgoStr && d <= today
-    })
-    .reduce((sum, a) => sum + Number(a.final_price || 0), 0)
-
-  const monthRevenue = appts
-    .filter((a) => a.status !== 'cancelled' && toMexicoDateStr(a.start_at).startsWith(monthPrefix))
-    .reduce((sum, a) => sum + Number(a.final_price || 0), 0)
-
-  const totalRevenue = completedAll.reduce(
-    (sum, a) => sum + Number(a.final_price || 0),
-    0
-  )
-  const avgTicket =
-    completedAll.length > 0 ? Math.round(totalRevenue / completedAll.length) : 0
-
-  const resolvedCount = completedAll.length + cancelledAll.length
-  const attendanceRate =
-    resolvedCount > 0
-      ? Math.round((completedAll.length / resolvedCount) * 100)
-      : 100
-
-  // Desglose por servicio
-  const srvMap = new Map<string, { name: string; count: number; revenue: number }>()
-  for (const a of appts) {
-    if (a.status === 'cancelled') continue
-    const name = a.service?.name ?? 'Servicio'
-    const row = srvMap.get(name) ?? { name, count: 0, revenue: 0 }
-    row.count += 1
-    if (a.status === 'completed') row.revenue += Number(a.final_price || 0)
-    srvMap.set(name, row)
-  }
-  const serviceBreakdown = Array.from(srvMap.values()).sort(
-    (a, b) => b.count - a.count
-  )
-  const maxSrvCount = serviceBreakdown[0]?.count ?? 1
-
-  // Horarios pico en hora local México (Mañana / Tarde / Noche)
-  const periods = { Mañana: 0, Tarde: 0, Noche: 0 }
-  for (const a of appts) {
-    if (a.status === 'cancelled') continue
-    const h = getMexicoHour(a.start_at)
-    if (h < 12) periods.Mañana += 1
-    else if (h < 18) periods.Tarde += 1
-    else periods.Noche += 1
-  }
-  const totalNonCancelled = periods.Mañana + periods.Tarde + periods.Noche
-
-  const returningCustomers = overview.value.customers.filter(
-    (c) => c.appointmentsCount > 1
-  ).length
-
-  const activeRewards = overview.value.customers.reduce((acc, c) => {
-    let n = acc
-    if (c.loyalty?.facial_reward_available) n++
-    if (c.loyalty?.free_cut_reward_available) n++
-    return n
-  }, 0)
-
-  return {
-    todayCount: todayActive.length,
-    todayCompletedCount: todayCompleted.length,
-    todayConfirmedCount: todayConfirmed.length,
-    todayOccupancyPct,
-    todayRevenue,
-    todayPendingRevenue,
-    weekRevenue,
-    monthRevenue,
-    totalRevenue,
-    avgTicket,
-    attendanceRate,
-    pendingConfirmed: appts.filter((a) => a.status === 'confirmed').length,
-    completedCount: completedAll.length,
-    cancelledCount: cancelledAll.length,
-    totalCustomers: overview.value.customers.length,
-    returningCustomers,
-    activeRewards,
-    serviceBreakdown,
-    maxSrvCount,
-    periods,
-    totalNonCancelled,
-  }
-})
+function resetSummaryText(summary: Record<string, unknown>): string {
+  const revenue = Number(summary.revenue ?? 0)
+  const completed = Number(summary.completedCount ?? 0)
+  const label = String(summary.periodLabel ?? 'Periodo cerrado')
+  return `${label}: ${money(revenue)} cobrados · ${completed} citas completadas`
+}
 
 function isAuthorizedSession(s: Session | null): boolean {
   if (!s?.user?.email) return false
@@ -442,6 +432,8 @@ async function handleIssueQr(cust: CustomerWithLoyalty) {
       customerPhone: cust.phone,
       link,
       qrDataUrl,
+      stamps: cust.loyalty?.visits_count ?? 0,
+      completedCards: completedCardsOf(cust),
     }
     feedbackMsg.value = `QR privado generado para ${cust.full_name}. Muéstraselo o envíaselo ahora: por seguridad no se puede volver a mostrar el mismo enlace.`
     await loadOverview()
@@ -489,9 +481,175 @@ async function copyIssuedQrLink() {
 
 const issuedQrWhatsAppHref = computed(() => {
   if (!issuedQr.value) return ''
-  const text = `¡Hola ${issuedQr.value.customerName}! 🐱💈 Esta es tu tarjeta privada de fidelidad de *The Barber Cats*. Guarda este enlace y no lo compartas: ${issuedQr.value.link}`
+  const text = buildLoyaltyQrWhatsAppText({
+    customerName: issuedQr.value.customerName,
+    link: issuedQr.value.link,
+    stamps: issuedQr.value.stamps,
+    completedCards: issuedQr.value.completedCards,
+  })
   return buildWhatsAppUrl(issuedQr.value.customerPhone, text)
 })
+
+function downloadIssuedQr() {
+  if (!issuedQr.value) return
+  const a = document.createElement('a')
+  a.href = issuedQr.value.qrDataUrl
+  a.download = `tarjeta-fidelidad-${issuedQr.value.customerName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9áéíóúñ]+/gi, '-')}.png`
+  a.click()
+  feedbackMsg.value =
+    'QR descargado como imagen PNG. Puedes adjuntarlo manualmente en WhatsApp.'
+}
+
+/* ---------- Archivo de clientes y reinicio de contadores ---------- */
+
+async function handleArchiveCustomer(cust: CustomerWithLoyalty) {
+  if (!overview.value.adminReportsReady) {
+    errorMsg.value =
+      'Falta ejecutar supabase/SQL_ADMIN_CLIENTES_REPORTES.sql en Supabase (SQL Editor) para archivar clientes.'
+    return
+  }
+  const future = futureConfirmedOf(cust.id)
+  const consequences =
+    `¿Eliminar el contacto de ${cust.full_name}?\n\n` +
+    'Se archivará: dejará de aparecer en clientes activos, su QR se revocará ' +
+    'y ese teléfono ya no podrá agendar en línea. Sus citas e ingresos ' +
+    'históricos se conservan para los reportes y podrás restaurarlo cuando quieras.'
+  if (!window.confirm(consequences)) return
+  let cancelFuture = false
+  if (future > 0) {
+    cancelFuture = window.confirm(
+      `${cust.full_name} tiene ${future} cita(s) futura(s) confirmada(s). ` +
+        '¿Cancelarlas también para poder archivar el contacto?'
+    )
+    if (!cancelFuture) {
+      feedbackMsg.value =
+        'Archivo cancelado: primero cancela o atiende sus citas futuras.'
+      return
+    }
+  }
+  const reason =
+    window.prompt('Motivo del archivo (opcional):', '') ?? undefined
+  actionLoadingId.value = `${cust.id}-archive`
+  feedbackMsg.value = ''
+  errorMsg.value = ''
+  try {
+    const res = await archiveCustomer(cust.id, cancelFuture, reason)
+    if (issuedQr.value?.customerId === cust.id) issuedQr.value = null
+    feedbackMsg.value =
+      `Contacto de ${cust.full_name} archivado.` +
+      (res.futureCancelled > 0
+        ? ` Se cancelaron ${res.futureCancelled} cita(s) futura(s).`
+        : '')
+    await loadOverview()
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : 'No se pudo archivar el contacto.'
+  } finally {
+    actionLoadingId.value = null
+  }
+}
+
+async function handleRestoreCustomer(cust: CustomerWithLoyalty) {
+  actionLoadingId.value = `${cust.id}-restore`
+  feedbackMsg.value = ''
+  errorMsg.value = ''
+  try {
+    await restoreCustomer(cust.id)
+    feedbackMsg.value =
+      `${cust.full_name} volvió a clientes activos. Si necesita tarjeta, genera un QR nuevo.`
+    await loadOverview()
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : 'No se pudo restaurar el contacto.'
+  } finally {
+    actionLoadingId.value = null
+  }
+}
+
+async function handleDeleteCustomer(cust: CustomerWithLoyalty) {
+  if (
+    !window.confirm(
+      `¿Eliminar definitivamente a ${cust.full_name}? Solo es posible porque no tiene citas ni historial. Esta acción no se puede deshacer.`
+    )
+  ) {
+    return
+  }
+  actionLoadingId.value = `${cust.id}-delete`
+  feedbackMsg.value = ''
+  errorMsg.value = ''
+  try {
+    await deleteCustomerIfNoHistory(cust.id)
+    feedbackMsg.value = `Contacto de ${cust.full_name} eliminado definitivamente.`
+    await loadOverview()
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : 'No se pudo eliminar el contacto.'
+  } finally {
+    actionLoadingId.value = null
+  }
+}
+
+function handleExportCsv() {
+  const now = new Date()
+  const csv = buildReportCsv(report.value, now)
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = reportCsvFilename(report.value, now)
+  a.click()
+  URL.revokeObjectURL(url)
+  feedbackMsg.value = `Reporte de ${report.value.range.label.toLowerCase()} exportado en CSV para Excel.`
+}
+
+async function handleResetCounters() {
+  if (!overview.value.adminReportsReady) {
+    errorMsg.value =
+      'Falta ejecutar supabase/SQL_ADMIN_CLIENTES_REPORTES.sql en Supabase (SQL Editor) para reiniciar contadores con corte guardado.'
+    return
+  }
+  const r = report.value
+  const ok = window.confirm(
+    '¿Reiniciar los contadores?\n\n' +
+      `Se guardará un corte con el resumen actual (${r.range.label}: ` +
+      `${money(r.revenue)} cobrados, ${r.completedCount} citas completadas, ` +
+      `${r.newCustomers} clientes nuevos) y desde este momento el periodo ` +
+      '"Desde el último reinicio" contará ingresos, citas y clientes nuevos desde cero.\n\n' +
+      'No se borra ninguna cita, cliente ni ingreso histórico: los reportes ' +
+      'por mes y el historial completo seguirán disponibles.'
+  )
+  if (!ok) return
+  actionLoadingId.value = 'dashboard-reset'
+  feedbackMsg.value = ''
+  errorMsg.value = ''
+  try {
+    await createDashboardReset({
+      periodStartIso: lastResetAt.value,
+      summary: {
+        periodLabel: r.range.label,
+        revenue: r.revenue,
+        completedCount: r.completedCount,
+        cancelledCount: r.cancelledCount,
+        attendedCustomers: r.attendedCustomers,
+        newCustomers: r.newCustomers,
+        recurrentCustomers: r.recurrentCustomers,
+      },
+      createdBy: session.value?.user?.email ?? null,
+    })
+    reportPeriod.value = 'sinceReset'
+    feedbackMsg.value =
+      'Contadores reiniciados con corte guardado. El historial no se borró.'
+    await loadOverview()
+  } catch (err) {
+    errorMsg.value =
+      err instanceof Error ? err.message : 'No se pudo reiniciar los contadores.'
+  } finally {
+    actionLoadingId.value = null
+  }
+}
 
 async function handlePublishPromo() {
   if (!promoTitle.value.trim() || !promoMessage.value.trim()) return
@@ -594,6 +752,7 @@ onMounted(async () => {
   })
 
   window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('keydown', handleMenuKeydown)
   pollingTimer = setInterval(() => {
     if (isAuthorizedSession(session.value) && document.visibilityState === 'visible') {
       void loadOverview(true)
@@ -604,6 +763,8 @@ onMounted(async () => {
 onUnmounted(() => {
   unsubscribeRealtime?.()
   window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('keydown', handleMenuKeydown)
+  document.body.style.overflow = ''
   if (pollingTimer) clearInterval(pollingTimer)
 })
 </script>
@@ -666,31 +827,109 @@ onUnmounted(() => {
 
     <!-- DASHBOARD EJECUTIVO COMPLETO -->
     <template v-else>
-      <header class="admin-toolbar">
-        <div>
-          <span class="eyebrow">THE BARBER CATS · PANEL DE CONTROL</span>
-          <div class="title-live-row">
-            <h1>Dashboard del Negocio</h1>
-            <span class="live-badge">
-              <span class="live-dot" />
-              En vivo {{ lastSyncLabel ? `· ${lastSyncLabel}` : '' }}
-            </span>
+      <header class="admin-topbar">
+        <button
+          ref="menuButtonRef"
+          type="button"
+          class="menu-toggle"
+          aria-label="Abrir menú de administración"
+          aria-controls="admin-drawer"
+          :aria-expanded="menuOpen"
+          @click="openMenu"
+        >
+          <span aria-hidden="true">☰</span>
+        </button>
+        <div class="topbar-brand">
+          <img src="/barber-cats-logo.png" alt="" class="topbar-logo" />
+          <div class="topbar-titles">
+            <strong>The Barber Cats</strong>
+            <span>{{ currentSectionLabel }}</span>
           </div>
         </div>
-        <div class="toolbar-actions">
+        <span class="live-badge" :title="lastSyncLabel ? `Actualizado ${lastSyncLabel}` : 'En vivo'">
+          <span class="live-dot" />
+          <span class="live-text">En vivo</span>
+        </span>
+      </header>
+
+      <div
+        v-if="menuOpen"
+        class="drawer-overlay"
+        aria-hidden="true"
+        @click="closeMenu()"
+      />
+      <aside
+        id="admin-drawer"
+        class="admin-drawer"
+        :class="{ open: menuOpen }"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Menú de administración"
+        :aria-hidden="!menuOpen"
+        :inert="!menuOpen"
+      >
+        <div class="drawer-head">
+          <img src="/barber-cats-logo.png" alt="" class="drawer-logo" />
+          <div>
+            <strong>The Barber Cats</strong>
+            <span>Panel de administración</span>
+          </div>
           <button
+            ref="menuCloseRef"
             type="button"
-            class="btn-secondary"
-            :disabled="loadingData"
-            @click="loadOverview()"
+            class="drawer-close"
+            aria-label="Cerrar menú"
+            @click="closeMenu()"
           >
-            {{ loadingData ? 'Actualizando...' : '↻ Actualizar datos' }}
-          </button>
-          <button type="button" class="btn-danger-outline" @click="handleSignOut">
-            Cerrar sesión
+            ✕
           </button>
         </div>
-      </header>
+        <nav class="drawer-nav" aria-label="Secciones">
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'dashboard' }" @click="goToSection('dashboard')">
+            <span aria-hidden="true">📊</span> Dashboard
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'appointments' }" @click="goToSection('appointments')">
+            <span aria-hidden="true">📅</span> Citas
+            <span class="drawer-count">{{ filteredAppointments.length }}</span>
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'customers' }" @click="goToSection('customers')">
+            <span aria-hidden="true">👥</span> Clientes
+            <span class="drawer-count">{{ activeCustomersList.length }}</span>
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'promos' }" @click="goToSection('promos')">
+            <span aria-hidden="true">📲</span> Promociones
+            <span class="drawer-count">{{ activePromosList.length }}</span>
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'events' }" @click="goToSection('events')">
+            <span aria-hidden="true">🗄️</span> Eventos
+            <span class="drawer-count">{{ overview.events.length }}</span>
+          </button>
+        </nav>
+        <div class="drawer-separator" />
+        <div class="drawer-nav" aria-label="Acciones">
+          <button type="button" class="drawer-item" :disabled="loadingData" @click="closeMenu(false); loadOverview()">
+            <span aria-hidden="true">↻</span> {{ loadingData ? 'Actualizando…' : 'Actualizar datos' }}
+          </button>
+          <button type="button" class="drawer-item" @click="closeMenu(false); handleExportCsv()">
+            <span aria-hidden="true">⬇</span> Exportar reporte CSV
+          </button>
+          <button
+            type="button"
+            class="drawer-item danger"
+            :disabled="actionLoadingId === 'dashboard-reset'"
+            @click="closeMenu(false); handleResetCounters()"
+          >
+            <span aria-hidden="true">⟲</span>
+            {{ actionLoadingId === 'dashboard-reset' ? 'Guardando corte…' : 'Reiniciar contadores' }}
+          </button>
+          <a class="drawer-item" href="/reservar" @click="closeMenu(false)">
+            <span aria-hidden="true">💈</span> Ver apartado de cliente
+          </a>
+          <button type="button" class="drawer-item danger" @click="closeMenu(false); handleSignOut()">
+            <span aria-hidden="true">⏻</span> Cerrar sesión
+          </button>
+        </div>
+      </aside>
 
       <!-- Alerta de seguridad SQL si faltan RPCs o tabla promotions -->
       <div
@@ -716,111 +955,119 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 6 KPIs claros, accionables y sincronizados en tiempo real -->
-      <div class="kpi-grid">
-        <div class="kpi-card highlight">
-          <span>Ingresos de citas hoy</span>
-          <strong>${{ businessStats.todayRevenue + businessStats.todayPendingRevenue }}</strong>
-          <small>
-            Cobrados: ${{ businessStats.todayRevenue }} · Pendientes:
-            {{ businessStats.todayConfirmedCount }} (${{ businessStats.todayPendingRevenue }})
-          </small>
-        </div>
-
-        <div class="kpi-card">
-          <span>Ingresos agendados últimos 7 días</span>
-          <strong>${{ businessStats.weekRevenue }}</strong>
-          <small>Agendado en el mes: ${{ businessStats.monthRevenue }}</small>
-        </div>
-
-        <div class="kpi-card">
-          <span>Citas de hoy</span>
-          <strong>{{ businessStats.todayCount }}</strong>
-          <small>
-            {{ businessStats.todayCompletedCount }} completadas ·
-            {{ businessStats.todayConfirmedCount }} pendientes
-          </small>
-        </div>
-
-        <div class="kpi-card">
-          <span>Ocupación de hoy</span>
-          <strong>{{ businessStats.todayOccupancyPct }}%</strong>
-          <small>
-            {{ businessStats.todayCount }} de {{ DAILY_TOTAL_SLOTS }} turnos
-            agendados hoy
-          </small>
-        </div>
-
-        <div class="kpi-card">
-          <span>Ticket promedio</span>
-          <strong>${{ businessStats.avgTicket }}</strong>
-          <small>
-            Asistencia: {{ businessStats.attendanceRate }}% ({{
-              businessStats.completedCount
-            }}
-            citas)
-          </small>
-        </div>
-
-        <div class="kpi-card">
-          <span>Clientes y lealtad</span>
-          <strong>{{ businessStats.totalCustomers }}</strong>
-          <small>
-            Recurrentes: {{ businessStats.returningCustomers }} · Premios por
-            canjear: {{ businessStats.activeRewards }}
-          </small>
-        </div>
-      </div>
-
       <div v-if="feedbackMsg" class="success-box">{{ feedbackMsg }}</div>
       <div v-if="errorMsg" class="error-box">{{ errorMsg }}</div>
 
-      <!-- Pestañas del Dashboard -->
-      <div class="tabs-bar">
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'dashboard' }"
-          @click="activeTab = 'dashboard'"
-        >
-          📊 Resumen del Negocio
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'appointments' }"
-          @click="activeTab = 'appointments'"
-        >
-          📅 Agenda y Citas ({{ filteredAppointments.length }})
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'promos' }"
-          @click="activeTab = 'promos'"
-        >
-          📲 WhatsApp y Promos ({{ activePromosList.length }})
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'customers' }"
-          @click="activeTab = 'customers'"
-        >
-          👥 Clientes y Tarjetas ({{ overview.customers.length }})
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'events' }"
-          @click="activeTab = 'events'"
-        >
-          🗄️ Bitácora ({{ overview.events.length }})
-        </button>
-      </div>
 
       <!-- TAB 0: RESUMEN EJECUTIVO DEL NEGOCIO -->
       <section v-if="activeTab === 'dashboard'" class="tab-panel">
+        <div class="dashboard-head">
+          <h2>Dashboard del Negocio</h2>
+          <span class="muted">Datos útiles del periodo, sin adornos.</span>
+        </div>
+      <!-- Periodo del reporte: todos los indicadores siguen esta selección -->
+      <div class="report-toolbar">
+        <div class="period-segmented" role="group" aria-label="Periodo del reporte">
+          <button
+            v-for="opt in periodOptions"
+            :key="opt.key"
+            type="button"
+            class="filter-chip"
+            :class="{ active: reportPeriod === opt.key }"
+            @click="reportPeriod = opt.key"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+      <p v-if="!overview.adminReportsReady" class="report-note">
+        Para archivar clientes y reiniciar contadores con corte guardado, ejecuta
+        <code>supabase/SQL_ADMIN_CLIENTES_REPORTES.sql</code> en Supabase
+        (SQL Editor). Los indicadores y el CSV ya funcionan sin ese paso.
+      </p>
+      <p v-else-if="lastResetAt" class="report-note">
+        Último corte de contadores: {{ formatDateTimeShort(lastResetAt) }}.
+        Reiniciar no borra historial; solo empieza a contar desde cero en
+        “Desde el último reinicio”.
+      </p>
+
+      <!-- KPIs útiles para operar y reportar el mes, sin datos de adorno -->
+      <div class="kpi-grid">
+        <div class="kpi-card highlight">
+          <span>Ingresos cobrados · {{ report.range.label }}</span>
+          <strong>{{ money(report.revenue) }}</strong>
+          <small>
+            Solo citas completadas y cobradas.
+            <template v-if="report.revenueChangePct !== null">
+              {{ report.revenueChangePct >= 0 ? '▲' : '▼' }}
+              {{ Math.abs(report.revenueChangePct) }}% vs periodo anterior
+              ({{ money(report.previousRevenue ?? 0) }}).
+            </template>
+          </small>
+        </div>
+
+        <div class="kpi-card">
+          <span>Citas completadas · {{ report.range.label }}</span>
+          <strong>{{ report.completedCount }}</strong>
+          <small>
+            Próximas confirmadas: {{ report.upcomingConfirmed }}
+            ({{ money(report.upcomingRevenue) }} por cobrar).
+          </small>
+        </div>
+
+        <div class="kpi-card">
+          <span>Cancelaciones · {{ report.range.label }}</span>
+          <strong>{{ report.cancelledCount }} · {{ report.cancellationRatePct }}%</strong>
+          <small>Canceladas entre citas completadas + canceladas del periodo.</small>
+        </div>
+
+        <div class="kpi-card">
+          <span>Clientes atendidos · {{ report.range.label }}</span>
+          <strong>{{ report.attendedCustomers }}</strong>
+          <small>
+            Nuevos registrados: {{ report.newCustomers }} · Recurrentes:
+            {{ report.recurrentCustomers }} ({{ report.recurrenceRatePct }}%).
+          </small>
+        </div>
+
+        <div class="kpi-card">
+          <span>Servicio que más ingresos genera</span>
+          <strong class="kpi-text">{{ report.topRevenueService?.name ?? '—' }}</strong>
+          <small>
+            {{ money(report.topRevenueService?.revenue ?? 0) }} cobrados ·
+            Más solicitado: {{ report.topRequestedService?.name ?? '—' }}
+            ({{ report.topRequestedService?.requested ?? 0 }} citas).
+          </small>
+        </div>
+
+        <div class="kpi-card">
+          <span>Día y hora con más citas</span>
+          <strong class="kpi-text">{{ report.peakDayLabel ?? '—' }}</strong>
+          <small>
+            Hora pico: {{ report.peakHourLabel ?? '—' }}. Útil para horarios
+            y promociones.
+          </small>
+        </div>
+
+        <div class="kpi-card">
+          <span>Recompensas de fidelidad</span>
+          <strong>{{ report.rewardsPending }} por canjear</strong>
+          <small>
+            Canjeadas en el periodo: {{ report.rewardsRedeemed }} · Tarjetas
+            completadas: {{ report.cardsCompleted }}.
+          </small>
+        </div>
+
+        <div class="kpi-card">
+          <span>Clientes activos</span>
+          <strong>{{ report.activeCustomers }}</strong>
+          <small>
+            Archivados: {{ report.archivedCustomers }} · En riesgo de no
+            volver (30+ días): {{ report.atRisk.length }}.
+          </small>
+        </div>
+      </div>
+
         <!-- Agenda de Hoy (se actualiza en vivo) -->
         <article class="analytics-card">
           <div class="section-row">
@@ -966,29 +1213,32 @@ onUnmounted(() => {
           </div>
         </article>
 
-        <!-- Analítica de servicios y horarios -->
+        <!-- Analítica accionable del periodo seleccionado -->
         <div class="analytics-grid">
           <article class="analytics-card">
-            <h3>Servicios más solicitados</h3>
-            <p v-if="businessStats.serviceBreakdown.length === 0" class="empty-state">
-              Aún no hay citas registradas. Los datos aparecerán conforme los
-              clientes reserven.
+            <h3>Ingresos por servicio · {{ report.range.label }}</h3>
+            <p v-if="report.serviceBreakdown.length === 0" class="empty-state">
+              Aún no hay citas en este periodo. Los datos aparecerán conforme
+              los clientes reserven y se completen citas.
             </p>
             <div v-else class="bars-list">
               <div
-                v-for="item in businessStats.serviceBreakdown"
+                v-for="item in report.serviceBreakdown"
                 :key="item.name"
                 class="bar-item"
               >
                 <div class="bar-top">
                   <strong>{{ item.name }}</strong>
-                  <span>{{ item.count }} citas · ${{ item.revenue }} cobrado</span>
+                  <span>
+                    {{ item.requested }} solicitadas · {{ item.completed }}
+                    completadas · {{ money(item.revenue) }} cobrado
+                  </span>
                 </div>
                 <div class="bar-track">
                   <div
                     class="bar-fill"
                     :style="{
-                      width: `${Math.round((item.count / businessStats.maxSrvCount) * 100)}%`,
+                      width: `${report.revenue > 0 ? Math.round((item.revenue / report.revenue) * 100) : 0}%`,
                     }"
                   />
                 </div>
@@ -997,37 +1247,75 @@ onUnmounted(() => {
           </article>
 
           <article class="analytics-card">
-            <h3>Distribución de horarios</h3>
-            <p v-if="businessStats.totalNonCancelled === 0" class="empty-state">
-              Sin movimientos todavía. Aquí verás si tus clientes prefieren
-              Mañana, Tarde o Noche.
+            <h3>Clientes en riesgo de no volver</h3>
+            <p class="muted">
+              Activos con al menos una visita, 30+ días sin venir y sin cita
+              futura. Escríbeles para recuperarlos.
             </p>
-            <div v-else class="bars-list">
-              <div
-                v-for="(count, period) in businessStats.periods"
-                :key="period"
-                class="bar-item"
+            <p v-if="report.atRisk.length === 0" class="empty-state">
+              Ningún cliente en riesgo por ahora. Buen trabajo de retención.
+            </p>
+            <div v-else class="appointments-list">
+              <article
+                v-for="cust in report.atRisk.slice(0, 8)"
+                :key="cust.id"
+                class="appt-row"
               >
-                <div class="bar-top">
-                  <strong>{{ period }}</strong>
-                  <span>{{ count }} citas</span>
+                <div class="appt-main">
+                  <div class="appt-top">
+                    <strong>{{ cust.fullName }}</strong>
+                    <span class="status-pill cancelled">
+                      {{ cust.daysSince }} días sin visita
+                    </span>
+                  </div>
+                  <div class="appt-meta">
+                    <span>Última visita: {{ cust.lastVisitDate }}</span>
+                    <span>{{ cust.completedVisits }} visita(s) completada(s)</span>
+                  </div>
                 </div>
-                <div class="bar-track">
-                  <div
-                    class="bar-fill teal"
-                    :style="{
-                      width: `${
-                        businessStats.totalNonCancelled > 0
-                          ? Math.round((count / businessStats.totalNonCancelled) * 100)
-                          : 0
-                      }%`,
-                    }"
-                  />
+                <div class="appt-actions">
+                  <a
+                    :href="
+                      buildWhatsAppUrl(
+                        cust.phone,
+                        `¡Hola ${cust.fullName}! 🐱💈 Te extrañamos en *The Barber Cats*. Agenda tu próximo corte aquí: ${bookingPublicUrl}`
+                      )
+                    "
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="wa-btn"
+                  >
+                    📲 WhatsApp
+                  </a>
                 </div>
-              </div>
+              </article>
             </div>
           </article>
         </div>
+
+        <article v-if="overview.dashboardResets.length > 0" class="analytics-card">
+          <h3>Cortes de contadores guardados</h3>
+          <p class="muted">
+            Cada reinicio guarda el resumen del periodo cerrado. Nada se borra:
+            el historial completo sigue en “Todo” y en los reportes mensuales.
+          </p>
+          <div class="appointments-list">
+            <article
+              v-for="reset in overview.dashboardResets"
+              :key="reset.id"
+              class="appt-row"
+            >
+              <div class="appt-main">
+                <div class="appt-top">
+                  <strong>Corte del {{ formatDateTimeShort(reset.reset_at) }}</strong>
+                </div>
+                <div class="appt-meta">
+                  <span>{{ resetSummaryText(reset.summary) }}</span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </article>
       </section>
 
       <!-- TAB 1: CITAS -->
@@ -1373,6 +1661,32 @@ onUnmounted(() => {
       <!-- TAB 3: CLIENTES Y TARJETAS -->
       <section v-else-if="activeTab === 'customers'" class="tab-panel">
         <div class="filters-row">
+          <div class="filter-group" role="group" aria-label="Filtro de clientes">
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ active: customerFilter === 'active' }"
+              @click="customerFilter = 'active'"
+            >
+              Activos ({{ activeCustomersList.length }})
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ active: customerFilter === 'archived' }"
+              @click="customerFilter = 'archived'"
+            >
+              Archivados ({{ archivedCustomersList.length }})
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ active: customerFilter === 'all' }"
+              @click="customerFilter = 'all'"
+            >
+              Todos
+            </button>
+          </div>
           <input
             v-model="customerSearch"
             type="search"
@@ -1380,6 +1694,13 @@ onUnmounted(() => {
             placeholder="Buscar cliente por nombre o teléfono..."
           />
         </div>
+        <p class="muted">
+          “Eliminar contacto” archiva al cliente: sale de activos, su QR se
+          revoca y ese teléfono ya no agenda en línea, pero su historial e
+          ingresos se conservan para reportes. Puedes restaurarlo en
+          Archivados. Solo quien no tiene historial puede eliminarse
+          definitivamente.
+        </p>
 
         <p v-if="!overview.loyaltyQrReady" class="empty-state">
           Para activar la tarjeta privada con QR, ejecuta primero
@@ -1417,6 +1738,9 @@ onUnmounted(() => {
               >
                 📲 Enviar por WhatsApp
               </a>
+              <button type="button" class="reward-btn teal" @click="downloadIssuedQr">
+                ⬇ Descargar QR
+              </button>
               <button type="button" class="reward-btn" @click="issuedQr = null">
                 Ocultar
               </button>
@@ -1425,7 +1749,11 @@ onUnmounted(() => {
         </div>
 
         <p v-if="filteredCustomers.length === 0" class="empty-state">
-          Aún no hay clientes registrados.
+          {{
+            customerFilter === 'archived'
+              ? 'No hay clientes archivados.'
+              : 'Aún no hay clientes registrados.'
+          }}
         </p>
 
         <div v-else class="table-wrap">
@@ -1443,6 +1771,12 @@ onUnmounted(() => {
               <tr v-for="cust in filteredCustomers" :key="cust.id">
                 <td>
                   <strong>{{ cust.full_name }}</strong>
+                  <span v-if="cust.archived_at" class="status-pill cancelled">
+                    Archivado
+                  </span>
+                  <div v-if="cust.archived_reason" class="muted">
+                    {{ cust.archived_reason }}
+                  </div>
                 </td>
                 <td>{{ formatPhoneDisplay(cust.phone) }}</td>
                 <td>
@@ -1457,6 +1791,7 @@ onUnmounted(() => {
                 <td>
                   <div class="rewards-actions">
                     <a
+                      v-if="!cust.archived_at"
                       :href="buildWhatsAppLoyaltyLink(cust, bookingPublicUrl)"
                       target="_blank"
                       rel="noopener noreferrer"
@@ -1465,7 +1800,7 @@ onUnmounted(() => {
                       📲 WhatsApp
                     </a>
                     <button
-                      v-if="cust.loyalty?.facial_reward_available"
+                      v-if="!cust.archived_at && cust.loyalty?.facial_reward_available"
                       type="button"
                       class="reward-btn teal"
                       :disabled="actionLoadingId === `${cust.id}-facial`"
@@ -1474,7 +1809,7 @@ onUnmounted(() => {
                       Canjear Facial Gratis
                     </button>
                     <button
-                      v-if="cust.loyalty?.free_cut_reward_available"
+                      v-if="!cust.archived_at && cust.loyalty?.free_cut_reward_available"
                       type="button"
                       class="reward-btn red"
                       :disabled="actionLoadingId === `${cust.id}-cut`"
@@ -1483,6 +1818,7 @@ onUnmounted(() => {
                       Canjear Corte Gratis
                     </button>
                     <button
+                      v-if="!cust.archived_at"
                       type="button"
                       class="reward-btn teal"
                       :disabled="actionLoadingId === `${cust.id}-qr`"
@@ -1491,7 +1827,7 @@ onUnmounted(() => {
                       {{ cust.loyaltyCardIssuedAt ? 'Regenerar QR' : 'Generar QR' }}
                     </button>
                     <button
-                      v-if="cust.loyaltyCardIssuedAt"
+                      v-if="!cust.archived_at && cust.loyaltyCardIssuedAt"
                       type="button"
                       class="reward-btn red"
                       :disabled="actionLoadingId === `${cust.id}-qr-revoke`"
@@ -1501,6 +1837,7 @@ onUnmounted(() => {
                     </button>
                     <span
                       v-if="
+                        !cust.archived_at &&
                         !cust.loyalty?.facial_reward_available &&
                         !cust.loyalty?.free_cut_reward_available
                       "
@@ -1508,6 +1845,33 @@ onUnmounted(() => {
                     >
                       Sin premios pendientes
                     </span>
+                    <button
+                      v-if="!cust.archived_at"
+                      type="button"
+                      class="reward-btn red"
+                      :disabled="actionLoadingId === `${cust.id}-archive`"
+                      @click="handleArchiveCustomer(cust)"
+                    >
+                      Eliminar contacto
+                    </button>
+                    <button
+                      v-if="cust.archived_at"
+                      type="button"
+                      class="reward-btn teal"
+                      :disabled="actionLoadingId === `${cust.id}-restore`"
+                      @click="handleRestoreCustomer(cust)"
+                    >
+                      Restaurar
+                    </button>
+                    <button
+                      v-if="cust.appointmentsCount === 0"
+                      type="button"
+                      class="reward-btn red"
+                      :disabled="actionLoadingId === `${cust.id}-delete`"
+                      @click="handleDeleteCustomer(cust)"
+                    >
+                      Eliminar definitivamente
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -1749,6 +2113,26 @@ onUnmounted(() => {
   color: #ffc5bf;
   font-weight: 700;
   cursor: pointer;
+}
+
+.report-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.report-note {
+  margin: 0;
+  color: var(--muted, #c9b896);
+  font-size: 0.92rem;
+}
+
+.kpi-card strong.kpi-text {
+  font-size: 1.25rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .kpi-grid {
@@ -2467,6 +2851,189 @@ onUnmounted(() => {
   .kpi-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Barra superior limpia + menú lateral deslizable */
+.admin-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+.menu-toggle,
+.drawer-close {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--cream);
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+.menu-toggle:focus-visible,
+.drawer-close:focus-visible,
+.drawer-item:focus-visible {
+  outline: 2px solid var(--cream);
+  outline-offset: 2px;
+}
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  flex: 1;
+}
+.topbar-logo,
+.drawer-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px solid var(--cream);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.topbar-titles {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+.topbar-titles strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar-titles span {
+  color: var(--cream);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.admin-topbar .live-badge { flex-shrink: 0; }
+.drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.62);
+}
+.admin-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 60;
+  width: min(320px, 88vw);
+  padding: 1rem;
+  overflow-y: auto;
+  background: var(--surface-1);
+  border-right: 1px solid var(--border-strong);
+  box-shadow: 24px 0 55px rgba(0, 0, 0, 0.55);
+  transform: translateX(-105%);
+  transition: transform 0.28s ease;
+  visibility: hidden;
+}
+.admin-drawer.open {
+  transform: translateX(0);
+  visibility: visible;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.drawer-head > div { flex: 1; display: flex; flex-direction: column; line-height: 1.2; }
+.drawer-head span { color: var(--text-muted); font-size: 0.8rem; }
+.drawer-nav { display: flex; flex-direction: column; gap: 0.3rem; padding-top: 0.9rem; }
+.drawer-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 48px;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.drawer-item:hover { background: var(--surface-2); }
+.drawer-item.active {
+  background: rgba(230, 186, 108, 0.14);
+  border-color: rgba(230, 186, 108, 0.55);
+  color: var(--cream);
+}
+.drawer-item.danger { color: #ffc5bf; }
+.drawer-item:disabled { opacity: 0.55; cursor: wait; }
+.drawer-count {
+  margin-left: auto;
+  min-width: 1.7rem;
+  text-align: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+.drawer-separator { height: 1px; background: var(--border); margin-top: 0.9rem; }
+.dashboard-head { display: flex; flex-direction: column; gap: 0.15rem; }
+.dashboard-head h2 { margin: 0; font-size: 1.35rem; }
+.period-segmented {
+  display: flex;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-1);
+  scrollbar-width: none;
+}
+.period-segmented::-webkit-scrollbar { display: none; }
+.period-segmented .filter-chip {
+  flex: 1 0 auto;
+  min-height: 44px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .live-text { display: none; }
+  .admin-topbar .live-badge { padding: 0.35rem; }
+  /* Clientes como tarjetas: acciones agrupadas sin tabla saturada */
+  .table-wrap { overflow: visible; }
+  .data-table { min-width: 0; table-layout: fixed; }
+  .data-table tr, .data-table td { box-sizing: border-box; max-width: 100%; }
+  .data-table thead { display: none; }
+  .data-table, .data-table tbody, .data-table tr, .data-table td { display: block; width: 100%; }
+  .data-table tr {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 0.7rem;
+    margin-bottom: 0.7rem;
+    background: var(--surface-1);
+  }
+  .data-table td { border: 0 !important; padding: 0.3rem 0.2rem !important; }
+  .rewards-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.45rem; }
+  .rewards-actions > * { min-height: 44px; justify-content: center; text-align: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-drawer { transition: none; }
 }
 
 </style>

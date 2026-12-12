@@ -96,29 +96,7 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- ENCABEZADO EXCLUSIVO DEL ADMINISTRADOR -->
-    <header v-else class="topbar admin-topbar">
-      <div class="topbar-inner">
-        <div class="brand">
-          <img
-            src="/barber-cats-logo.png"
-            alt="The Barber Cats"
-            class="brand-logo"
-          />
-          <div class="brand-text">
-            <div class="admin-title-row">
-              <strong>The Barber Cats</strong>
-              <span class="admin-badge">MODO ADMINISTRADOR</span>
-            </div>
-            <small>Dashboard de Gestión y Control del Negocio</small>
-          </div>
-        </div>
-
-        <router-link to="/reservar" class="nav-link">
-          ← Ver apartado de cliente
-        </router-link>
-      </div>
-    </header>
+    <!-- Admin: la barra superior y el menú viven en AdminView -->
 
     <!-- Alerta de promoción del día para clientes -->
     <div v-if="visiblePromo" class="promo-alert-bar">
