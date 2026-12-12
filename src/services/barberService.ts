@@ -1,4 +1,7 @@
 import { supabase } from '../lib/supabase'
+import { canonicalPhone } from '../lib/rememberedCustomer'
+
+export { canonicalPhone }
 
 // Sin valores personales de respaldo: deben definirse en el entorno de despliegue.
 // VITE_* queda visible en el bundle; la autorización real sigue siendo RLS en Supabase.
@@ -32,6 +35,7 @@ export interface LoyaltyAccount {
   id: string
   customer_id: string
   visits_count: number
+  completed_cards_count?: number | null
   facial_reward_available: boolean
   free_cut_reward_available: boolean
   updated_at: string
@@ -145,8 +149,8 @@ export function normalizePhone(raw: string): string {
 }
 
 export function isValidPhone(raw: string): boolean {
-  const digits = normalizePhone(raw)
-  return digits.length >= 10 && digits.length <= 15
+  // Acepta 10 dígitos y variantes +52/521; la identidad es el canónico.
+  return canonicalPhone(raw).length === 10
 }
 
 export function formatPhoneDisplay(raw: string): string {
@@ -498,7 +502,7 @@ export interface BookingResult {
 export async function createBooking(
   payload: CreateBookingPayload
 ): Promise<BookingResult> {
-  const cleanPhone = normalizePhone(payload.phone)
+  const cleanPhone = canonicalPhone(payload.phone)
   if (!isValidPhone(cleanPhone)) {
     throw new Error('Ingresa un número de teléfono válido de al menos 10 dígitos.')
   }
@@ -602,7 +606,12 @@ export function buildWhatsAppLoyaltyLink(
   bookingUrl: string
 ): string {
   const visits = customer.loyalty?.visits_count ?? 0
-  let rewardText = `Llevas *${visits}/10 sellos* en tu tarjeta de fidelidad.`
+  const completedCards = customer.loyalty?.completed_cards_count
+  let rewardText = `Llevas *${visits}/10 sellos* en tu tarjeta actual${
+    typeof completedCards === 'number'
+      ? ` y *${completedCards} tarjeta(s) completada(s)*`
+      : ''
+  }.`
   if (customer.loyalty?.free_cut_reward_available) {
     rewardText = '¡Tienes un *CORTE GRATIS* desbloqueado por tu 10.ª visita!'
   } else if (customer.loyalty?.facial_reward_available) {
@@ -848,18 +857,26 @@ export async function completeAppointmentAndAddStamp(
   newVisitsCount: number
   unlockedFacial: boolean
   unlockedFreeCut: boolean
+  completedCards: number
 }> {
   if (appointment.status === 'completed') {
     throw new Error('Esta cita ya fue completada anteriormente.')
   }
 
-  const { error: updateApptErr } = await supabase
+  // Transición atómica: solo una llamada puede completar la cita, aunque
+  // haya doble clic o dos pestañas. Sin fila actualizada no se da sello.
+  const { data: completedRows, error: updateApptErr } = await supabase
     .from('appointments')
     .update({ status: 'completed' })
     .eq('id', appointment.id)
+    .neq('status', 'completed')
+    .select('id')
 
   if (updateApptErr) {
     throw new Error(`No se pudo completar la cita: ${updateApptErr.message}`)
+  }
+  if (!completedRows || completedRows.length === 0) {
+    throw new Error('Esta cita ya fue completada anteriormente.')
   }
 
   let { data: loyalty, error: loyErr } = await supabase
@@ -896,19 +913,38 @@ export async function completeAppointmentAndAddStamp(
   const unlockedFreeCut = nextRawVisits >= 10
   const savedVisitsCount = unlockedFreeCut ? 0 : nextRawVisits
 
-  const { error: updateLoyErr } = await supabase
+  // Al llegar a la meta (10) la tarjeta se completa: sellos reinician a 0
+  // para el siguiente ciclo y el contador histórico sube una sola vez
+  // (la transición de la cita ya es atómica). El canje del corte gratis
+  // es posterior y no vuelve a contar la tarjeta.
+  const completedCards = unlockedFreeCut
+    ? Number(loyalty.completed_cards_count ?? 0) + 1
+    : Number(loyalty.completed_cards_count ?? 0)
+  const loyaltyUpdate: Record<string, unknown> = {
+    visits_count: savedVisitsCount,
+    facial_reward_available: unlockedFacial
+      ? true
+      : loyalty.facial_reward_available,
+    free_cut_reward_available: unlockedFreeCut
+      ? true
+      : loyalty.free_cut_reward_available,
+    completed_cards_count: completedCards,
+    updated_at: new Date().toISOString(),
+  }
+  let { error: updateLoyErr } = await supabase
     .from('loyalty_accounts')
-    .update({
-      visits_count: savedVisitsCount,
-      facial_reward_available: unlockedFacial
-        ? true
-        : loyalty.facial_reward_available,
-      free_cut_reward_available: unlockedFreeCut
-        ? true
-        : loyalty.free_cut_reward_available,
-      updated_at: new Date().toISOString(),
-    })
+    .update(loyaltyUpdate)
     .eq('id', loyalty.id)
+
+  if (updateLoyErr && /completed_cards_count/.test(updateLoyErr.message)) {
+    // SQL_FIDELIDAD_CICLOS.sql aún no ejecutado: no bloquear el sello.
+    delete loyaltyUpdate.completed_cards_count
+    const retry = await supabase
+      .from('loyalty_accounts')
+      .update(loyaltyUpdate)
+      .eq('id', loyalty.id)
+    updateLoyErr = retry.error
+  }
 
   if (updateLoyErr) {
     throw new Error(`No se pudo actualizar los sellos: ${updateLoyErr.message}`)
@@ -932,6 +968,7 @@ export async function completeAppointmentAndAddStamp(
     newVisitsCount: savedVisitsCount,
     unlockedFacial,
     unlockedFreeCut,
+    completedCards,
   }
 }
 
@@ -955,13 +992,23 @@ export async function redeemReward(
       ? { facial_reward_available: false, updated_at: new Date().toISOString() }
       : { free_cut_reward_available: false, updated_at: new Date().toISOString() }
 
-  const { error } = await supabase
+  // Canje atómico: solo procede si la recompensa sigue disponible.
+  const flagColumn =
+    rewardType === 'facial'
+      ? 'facial_reward_available'
+      : 'free_cut_reward_available'
+  const { data: redeemedRows, error } = await supabase
     .from('loyalty_accounts')
     .update(updateFields)
     .eq('customer_id', customerId)
+    .eq(flagColumn, true)
+    .select('id')
 
   if (error) {
     throw new Error(`No se pudo canjear el premio: ${error.message}`)
+  }
+  if (!redeemedRows || redeemedRows.length === 0) {
+    throw new Error('Esa recompensa ya fue canjeada o no está disponible.')
   }
 
   await supabase.from('loyalty_events').insert({
@@ -985,6 +1032,7 @@ export async function redeemReward(
 export interface PrivateLoyaltyCard {
   fullName: string
   visitsCount: number
+  completedCardsCount: number | null
   facialRewardAvailable: boolean
   freeCutRewardAvailable: boolean
   nextAppointment: { startAt: string; serviceName: string } | null
@@ -1037,6 +1085,11 @@ export async function fetchPrivateLoyaltyCard(
   return {
     fullName: String(row.full_name ?? 'Cliente'),
     visitsCount: Number(row.visits_count ?? 0),
+    completedCardsCount:
+      row.completed_cards_count === undefined ||
+      row.completed_cards_count === null
+        ? null
+        : Number(row.completed_cards_count),
     facialRewardAvailable: Boolean(row.facial_reward_available),
     freeCutRewardAvailable: Boolean(row.free_cut_reward_available),
     nextAppointment:

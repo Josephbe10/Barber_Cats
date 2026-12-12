@@ -135,6 +135,17 @@ const filteredCustomers = computed(() => {
   )
 })
 
+function completedCardsOf(cust: CustomerWithLoyalty): number {
+  const stored = cust.loyalty?.completed_cards_count
+  if (typeof stored === 'number') return stored
+  // Antes de ejecutar SQL_FIDELIDAD_CICLOS.sql: estimación desde eventos
+  // (cortes canjeados + corte gratis aún pendiente = tarjetas completadas).
+  const redeemed = overview.value.events.filter(
+    (ev) => ev.customer_id === cust.id && ev.event_type === 'cut_redeemed'
+  ).length
+  return redeemed + (cust.loyalty?.free_cut_reward_available ? 1 : 0)
+}
+
 const optedInContacts = computed(() =>
   overview.value.customers.filter((c) => c.marketing_opt_in)
 )
@@ -350,7 +361,7 @@ async function handleComplete(appt: Appointment) {
   try {
     const res = await completeAppointmentAndAddStamp(appt)
     if (res.unlockedFreeCut) {
-      feedbackMsg.value = `Corte completado para ${appt.customer?.full_name ?? 'cliente'}: llegó a 10 visitas, desbloqueó CORTE GRATIS y su tarjeta inició nuevo ciclo.`
+      feedbackMsg.value = `Corte completado para ${appt.customer?.full_name ?? 'cliente'}: completó su tarjeta (lleva ${res.completedCards} completada(s)), desbloqueó CORTE GRATIS y su nueva tarjeta inició en 0/10.`
     } else if (res.unlockedFacial) {
       feedbackMsg.value = `Corte completado para ${appt.customer?.full_name ?? 'cliente'}: llegó a 5 visitas y desbloqueó FACIAL GRATIS.`
     } else {
@@ -1436,8 +1447,11 @@ onUnmounted(() => {
                 <td>{{ formatPhoneDisplay(cust.phone) }}</td>
                 <td>
                   <span class="stamps-pill">
-                    {{ cust.loyalty?.visits_count ?? 0 }} / 10
+                    Tarjeta actual: {{ cust.loyalty?.visits_count ?? 0 }} / 10
                   </span>
+                  <div class="muted">
+                    ★ Tarjetas completadas: {{ completedCardsOf(cust) }}
+                  </div>
                 </td>
                 <td>{{ cust.appointmentsCount }}</td>
                 <td>
