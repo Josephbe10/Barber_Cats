@@ -91,6 +91,62 @@ const lastSyncLabel = ref('')
 const actionLoadingId = ref<string | null>(null)
 const feedbackMsg = ref('')
 const errorMsg = ref('')
+const customerActionMsg = ref<Record<string, { ok: boolean; text: string }>>({})
+const issuedQrBoxRef = ref<HTMLElement | null>(null)
+
+// Confirmación dentro de la app: window.confirm/prompt pueden ser
+// suprimidos por navegadores móviles/webviews y la acción parecía
+// no hacer nada. Este modal siempre es visible y cancelable.
+const confirmDialog = ref<{
+  title: string
+  message: string
+  confirmLabel: string
+  danger: boolean
+  showReason: boolean
+  reason: string
+  resolve: (value: { confirmed: boolean; reason?: string }) => void
+} | null>(null)
+
+function askConfirm(options: {
+  title: string
+  message: string
+  confirmLabel: string
+  danger?: boolean
+  showReason?: boolean
+}): Promise<{ confirmed: boolean; reason?: string }> {
+  return new Promise((resolve) => {
+    confirmDialog.value = {
+      title: options.title,
+      message: options.message,
+      confirmLabel: options.confirmLabel,
+      danger: options.danger ?? false,
+      showReason: options.showReason ?? false,
+      reason: '',
+      resolve,
+    }
+    document.body.style.overflow = 'hidden'
+  })
+}
+function settleConfirm(confirmed: boolean) {
+  const dialog = confirmDialog.value
+  if (!dialog) return
+  confirmDialog.value = null
+  document.body.style.overflow = ''
+  dialog.resolve({
+    confirmed,
+    reason: dialog.showReason ? dialog.reason.trim() || undefined : undefined,
+  })
+}
+function setCustomerActionMsg(customerId: string, ok: boolean, text: string) {
+  customerActionMsg.value = {
+    ...customerActionMsg.value,
+    [customerId]: { ok, text },
+  }
+}
+async function scrollToIssuedQr() {
+  await nextTick()
+  issuedQrBoxRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
 
 const dateFilter = ref<'today' | 'all' | 'custom'>('today')
 const customFilterDate = ref(toMexicoDateStr(new Date()))
@@ -295,10 +351,10 @@ function updateSyncClock() {
   }).format(new Date())
 }
 
-async function loadOverview(silent = false) {
+async function loadOverview(silent = false, preserveMessages = false) {
   if (!isAuthorizedSession(session.value)) return
   if (!silent) loadingData.value = true
-  errorMsg.value = ''
+  if (!preserveMessages) errorMsg.value = ''
   try {
     overview.value = await fetchAdminOverview()
     updateSyncClock()
@@ -401,69 +457,152 @@ async function handleRedeem(customerId: string, type: 'facial' | 'cut') {
   }
 }
 
-async function handleIssueQr(cust: CustomerWithLoyalty) {
-  if (!overview.value.loyaltyQrReady) {
-    errorMsg.value =
-      'Falta ejecutar supabase/SQL_TARJETA_QR.sql en Supabase (SQL Editor) para activar la tarjeta privada con QR.'
-    return
+async function issueQrForCustomer(
+  cust: CustomerWithLoyalty
+): Promise<{ link: string; qrDataUrl: string }> {
+  const token = await issueLoyaltyCardToken(cust.id)
+  const link = `${window.location.origin}/tarjeta?t=${token}`
+  const qrDataUrl = await QRCode.toDataURL(link, {
+    width: 280,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+  })
+  issuedQr.value = {
+    customerId: cust.id,
+    customerName: cust.full_name,
+    customerPhone: cust.phone,
+    link,
+    qrDataUrl,
+    stamps: cust.loyalty?.visits_count ?? 0,
+    completedCards: completedCardsOf(cust),
   }
-  if (
-    cust.loyaltyCardIssuedAt &&
-    !window.confirm(
-      `Regenerar el QR de ${cust.full_name} invalidará de inmediato su enlace/QR anterior. ¿Continuar?`
-    )
-  ) {
-    return
+  return { link, qrDataUrl }
+}
+
+async function handleIssueQr(cust: CustomerWithLoyalty) {
+  if (cust.loyaltyCardIssuedAt) {
+    const { confirmed } = await askConfirm({
+      title: 'Regenerar código QR',
+      message:
+        `Regenerar el QR de ${cust.full_name} invalidará de inmediato ` +
+        'su enlace/QR anterior. El cliente deberá usar el nuevo enlace ' +
+        'para ver su tarjeta de fidelidad con sus sellos. ¿Continuar?',
+      confirmLabel: 'Sí, regenerar QR',
+      danger: true,
+    })
+    if (!confirmed) return
   }
   actionLoadingId.value = `${cust.id}-qr`
   feedbackMsg.value = ''
   errorMsg.value = ''
   try {
-    const token = await issueLoyaltyCardToken(cust.id)
-    const link = `${window.location.origin}/tarjeta?t=${token}`
-    const qrDataUrl = await QRCode.toDataURL(link, {
-      width: 280,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-    })
-    issuedQr.value = {
-      customerId: cust.id,
-      customerName: cust.full_name,
-      customerPhone: cust.phone,
-      link,
-      qrDataUrl,
-      stamps: cust.loyalty?.visits_count ?? 0,
-      completedCards: completedCardsOf(cust),
-    }
-    feedbackMsg.value = `QR privado generado para ${cust.full_name}. Muéstraselo o envíaselo ahora: por seguridad no se puede volver a mostrar el mismo enlace.`
-    await loadOverview()
+    await issueQrForCustomer(cust)
+    await loadOverview(true, true)
+    feedbackMsg.value = `QR privado generado para ${cust.full_name}. Ya puedes enviárselo por WhatsApp: el mensaje incluye el enlace a su tarjeta visual con sellos.`
+    setCustomerActionMsg(cust.id, true, 'QR generado. Revisa la tarjeta y envíala por WhatsApp.')
+    await scrollToIssuedQr()
   } catch (err) {
-    errorMsg.value =
+    const text =
       err instanceof Error ? err.message : 'No se pudo generar el QR.'
+    errorMsg.value = text
+    setCustomerActionMsg(cust.id, false, text)
+  } finally {
+    actionLoadingId.value = null
+  }
+}
+
+/**
+ * Botón principal de tarjeta: nunca envía un WhatsApp sin enlace privado.
+ * Reutiliza el QR recién emitido en memoria; si ya existía uno no
+ * recuperable pide confirmación para regenerarlo; si no había, lo genera.
+ */
+async function handleSendCardWhatsApp(cust: CustomerWithLoyalty) {
+  feedbackMsg.value = ''
+  errorMsg.value = ''
+  if (issuedQr.value?.customerId === cust.id) {
+    window.open(issuedQrWhatsAppHref.value, '_blank', 'noopener')
+    setCustomerActionMsg(cust.id, true, 'WhatsApp abierto con el enlace privado de su tarjeta.')
+    return
+  }
+  if (cust.loyaltyCardIssuedAt) {
+    const { confirmed } = await askConfirm({
+      title: 'Enviar tarjeta por WhatsApp',
+      message:
+        `${cust.full_name} ya tiene un QR, pero por seguridad el enlace ` +
+        'anterior no se puede volver a mostrar. Para enviarle su tarjeta ' +
+        'hay que regenerar el QR: el enlace anterior dejará de funcionar. ' +
+        '¿Regenerar y enviar el nuevo por WhatsApp?',
+      confirmLabel: 'Regenerar y enviar',
+      danger: true,
+    })
+    if (!confirmed) return
+  }
+  // Abrir la ventana dentro del gesto del usuario evita el bloqueo de
+  // popups en móvil tras la llamada asíncrona a Supabase.
+  const waWindow = window.open('', '_blank')
+  actionLoadingId.value = `${cust.id}-wa-card`
+  try {
+    await issueQrForCustomer(cust)
+    await loadOverview(true, true)
+    const href = issuedQrWhatsAppHref.value
+    if (waWindow && !waWindow.closed) {
+      waWindow.location.href = href
+    } else {
+      feedbackMsg.value =
+        'Tarjeta generada. Toca “Enviar por WhatsApp” en la tarjeta para abrir el mensaje con su enlace privado.'
+    }
+    if (waWindow && !waWindow.closed) {
+      feedbackMsg.value = `WhatsApp abierto para ${cust.full_name} con el enlace privado a su tarjeta visual con sellos.`
+    }
+    setCustomerActionMsg(cust.id, true, 'Tarjeta lista: el mensaje incluye su enlace privado con sellos.')
+    await scrollToIssuedQr()
+  } catch (err) {
+    waWindow?.close()
+    const text =
+      err instanceof Error
+        ? err.message
+        : 'No se pudo generar la tarjeta para enviar por WhatsApp.'
+    errorMsg.value = text
+    setCustomerActionMsg(cust.id, false, text)
   } finally {
     actionLoadingId.value = null
   }
 }
 
 async function handleRevokeQr(cust: CustomerWithLoyalty) {
-  if (
-    !window.confirm(
-      `Revocar el QR de ${cust.full_name} hará que su enlace/QR actual deje de funcionar. ¿Continuar?`
-    )
-  ) {
-    return
-  }
+  const { confirmed } = await askConfirm({
+    title: 'Revocar código QR',
+    message:
+      `Revocar el QR de ${cust.full_name} hará que su enlace/QR actual ` +
+      'deje de funcionar de inmediato. Podrás generar uno nuevo cuando ' +
+      'quieras. ¿Continuar?',
+    confirmLabel: 'Sí, revocar QR',
+    danger: true,
+  })
+  if (!confirmed) return
   actionLoadingId.value = `${cust.id}-qr-revoke`
   feedbackMsg.value = ''
   errorMsg.value = ''
   try {
     await revokeLoyaltyCardToken(cust.id)
     if (issuedQr.value?.customerId === cust.id) issuedQr.value = null
-    feedbackMsg.value = `QR de ${cust.full_name} revocado.`
-    await loadOverview()
+    await loadOverview(true, true)
+    const stillIssued = overview.value.customers.find(
+      (c) => c.id === cust.id
+    )?.loyaltyCardIssuedAt
+    if (stillIssued) {
+      throw new Error(
+        'Supabase no confirmó la revocación: el QR sigue activo. ' +
+          'Ejecuta supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql y vuelve a intentarlo.'
+      )
+    }
+    feedbackMsg.value = `QR de ${cust.full_name} revocado. Su enlace anterior ya no funciona.`
+    setCustomerActionMsg(cust.id, true, 'QR revocado correctamente.')
   } catch (err) {
-    errorMsg.value =
+    const text =
       err instanceof Error ? err.message : 'No se pudo revocar el QR.'
+    errorMsg.value = text
+    setCustomerActionMsg(cust.id, false, text)
   } finally {
     actionLoadingId.value = null
   }
@@ -506,47 +645,47 @@ function downloadIssuedQr() {
 /* ---------- Archivo de clientes y reinicio de contadores ---------- */
 
 async function handleArchiveCustomer(cust: CustomerWithLoyalty) {
-  if (!overview.value.adminReportsReady) {
-    errorMsg.value =
-      'Falta ejecutar supabase/SQL_ADMIN_CLIENTES_REPORTES.sql en Supabase (SQL Editor) para archivar clientes.'
-    return
-  }
   const future = futureConfirmedOf(cust.id)
-  const consequences =
-    `¿Eliminar el contacto de ${cust.full_name}?\n\n` +
-    'Se archivará: dejará de aparecer en clientes activos, su QR se revocará ' +
-    'y ese teléfono ya no podrá agendar en línea. Sus citas e ingresos ' +
-    'históricos se conservan para los reportes y podrás restaurarlo cuando quieras.'
-  if (!window.confirm(consequences)) return
-  let cancelFuture = false
-  if (future > 0) {
-    cancelFuture = window.confirm(
-      `${cust.full_name} tiene ${future} cita(s) futura(s) confirmada(s). ` +
-        '¿Cancelarlas también para poder archivar el contacto?'
-    )
-    if (!cancelFuture) {
-      feedbackMsg.value =
-        'Archivo cancelado: primero cancela o atiende sus citas futuras.'
-      return
-    }
-  }
-  const reason =
-    window.prompt('Motivo del archivo (opcional):', '') ?? undefined
+  const first = await askConfirm({
+    title: 'Eliminar contacto',
+    message:
+      `¿Eliminar el contacto de ${cust.full_name}? Se archivará: dejará ` +
+      'de aparecer en clientes activos, su QR se revocará y ese teléfono ' +
+      'ya no podrá agendar en línea. Sus citas e ingresos históricos se ' +
+      'conservan para los reportes y podrás restaurarlo cuando quieras.' +
+      (future > 0
+        ? ` Tiene ${future} cita(s) futura(s) confirmada(s), que se cancelarán si continúas.`
+        : ''),
+    confirmLabel: future > 0 ? 'Eliminar y cancelar citas' : 'Sí, eliminar contacto',
+    danger: true,
+    showReason: true,
+  })
+  if (!first.confirmed) return
   actionLoadingId.value = `${cust.id}-archive`
   feedbackMsg.value = ''
   errorMsg.value = ''
   try {
-    const res = await archiveCustomer(cust.id, cancelFuture, reason)
+    const res = await archiveCustomer(cust.id, future > 0, first.reason)
     if (issuedQr.value?.customerId === cust.id) issuedQr.value = null
+    await loadOverview(true, true)
+    const after = overview.value.customers.find((c) => c.id === cust.id)
+    if (after && !after.archived_at) {
+      throw new Error(
+        'Supabase no confirmó el archivo: el contacto sigue activo. ' +
+          'Ejecuta supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql y vuelve a intentarlo.'
+      )
+    }
     feedbackMsg.value =
-      `Contacto de ${cust.full_name} archivado.` +
+      `Contacto de ${cust.full_name} eliminado de clientes activos (archivado).` +
       (res.futureCancelled > 0
         ? ` Se cancelaron ${res.futureCancelled} cita(s) futura(s).`
-        : '')
-    await loadOverview()
+        : '') +
+      ' Puedes restaurarlo en Archivados.'
   } catch (err) {
-    errorMsg.value =
-      err instanceof Error ? err.message : 'No se pudo archivar el contacto.'
+    const text =
+      err instanceof Error ? err.message : 'No se pudo eliminar el contacto.'
+    errorMsg.value = text
+    setCustomerActionMsg(cust.id, false, text)
   } finally {
     actionLoadingId.value = null
   }
@@ -558,35 +697,42 @@ async function handleRestoreCustomer(cust: CustomerWithLoyalty) {
   errorMsg.value = ''
   try {
     await restoreCustomer(cust.id)
+    await loadOverview(true, true)
     feedbackMsg.value =
       `${cust.full_name} volvió a clientes activos. Si necesita tarjeta, genera un QR nuevo.`
-    await loadOverview()
+    setCustomerActionMsg(cust.id, true, 'Contacto restaurado.')
   } catch (err) {
-    errorMsg.value =
+    const text =
       err instanceof Error ? err.message : 'No se pudo restaurar el contacto.'
+    errorMsg.value = text
+    setCustomerActionMsg(cust.id, false, text)
   } finally {
     actionLoadingId.value = null
   }
 }
 
 async function handleDeleteCustomer(cust: CustomerWithLoyalty) {
-  if (
-    !window.confirm(
-      `¿Eliminar definitivamente a ${cust.full_name}? Solo es posible porque no tiene citas ni historial. Esta acción no se puede deshacer.`
-    )
-  ) {
-    return
-  }
+  const { confirmed } = await askConfirm({
+    title: 'Eliminar definitivamente',
+    message:
+      `¿Eliminar definitivamente a ${cust.full_name}? Solo es posible ` +
+      'porque no tiene citas ni historial. Esta acción no se puede deshacer.',
+    confirmLabel: 'Sí, eliminar definitivamente',
+    danger: true,
+  })
+  if (!confirmed) return
   actionLoadingId.value = `${cust.id}-delete`
   feedbackMsg.value = ''
   errorMsg.value = ''
   try {
     await deleteCustomerIfNoHistory(cust.id)
+    await loadOverview(true, true)
     feedbackMsg.value = `Contacto de ${cust.full_name} eliminado definitivamente.`
-    await loadOverview()
   } catch (err) {
-    errorMsg.value =
+    const text =
       err instanceof Error ? err.message : 'No se pudo eliminar el contacto.'
+    errorMsg.value = text
+    setCustomerActionMsg(cust.id, false, text)
   } finally {
     actionLoadingId.value = null
   }
@@ -612,15 +758,18 @@ async function handleResetCounters() {
     return
   }
   const r = report.value
-  const ok = window.confirm(
-    '¿Reiniciar los contadores?\n\n' +
+  const { confirmed: ok } = await askConfirm({
+    title: 'Reiniciar contadores',
+    message:
       `Se guardará un corte con el resumen actual (${r.range.label}: ` +
       `${money(r.revenue)} cobrados, ${r.completedCount} citas completadas, ` +
       `${r.newCustomers} clientes nuevos) y desde este momento el periodo ` +
-      '"Desde el último reinicio" contará ingresos, citas y clientes nuevos desde cero.\n\n' +
+      '"Desde el último reinicio" contará ingresos, citas y clientes nuevos desde cero. ' +
       'No se borra ninguna cita, cliente ni ingreso histórico: los reportes ' +
-      'por mes y el historial completo seguirán disponibles.'
-  )
+      'por mes y el historial completo seguirán disponibles.',
+    confirmLabel: 'Sí, reiniciar contadores',
+    danger: true,
+  })
   if (!ok) return
   actionLoadingId.value = 'dashboard-reset'
   feedbackMsg.value = ''
@@ -955,8 +1104,52 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="feedbackMsg" class="success-box">{{ feedbackMsg }}</div>
-      <div v-if="errorMsg" class="error-box">{{ errorMsg }}</div>
+      <div class="admin-toasts" aria-live="polite">
+        <div v-if="feedbackMsg" class="success-box admin-toast" role="status">
+          <span>{{ feedbackMsg }}</span>
+          <button type="button" aria-label="Cerrar aviso" @click="feedbackMsg = ''">✕</button>
+        </div>
+        <div v-if="errorMsg" class="error-box admin-toast" role="alert">
+          <span>{{ errorMsg }}</span>
+          <button type="button" aria-label="Cerrar aviso" @click="errorMsg = ''">✕</button>
+        </div>
+      </div>
+
+      <div
+        v-if="confirmDialog"
+        class="confirm-overlay"
+        @click.self="settleConfirm(false)"
+      >
+        <div
+          class="confirm-card"
+          role="alertdialog"
+          aria-modal="true"
+          :aria-label="confirmDialog.title"
+        >
+          <h3>{{ confirmDialog.title }}</h3>
+          <p>{{ confirmDialog.message }}</p>
+          <label v-if="confirmDialog.showReason" class="field">
+            <span>Motivo (opcional)</span>
+            <input
+              v-model="confirmDialog.reason"
+              type="text"
+              placeholder="Ej. ya no viene, número equivocado…"
+            />
+          </label>
+          <div class="confirm-actions">
+            <button type="button" class="btn-secondary" @click="settleConfirm(false)">
+              Cancelar
+            </button>
+            <button
+              type="button"
+              :class="confirmDialog.danger ? 'btn-danger-solid' : 'btn-primary'"
+              @click="settleConfirm(true)"
+            >
+              {{ confirmDialog.confirmLabel }}
+            </button>
+          </div>
+        </div>
+      </div>
 
 
       <!-- TAB 0: RESUMEN EJECUTIVO DEL NEGOCIO -->
@@ -1703,11 +1896,12 @@ onUnmounted(() => {
         </p>
 
         <p v-if="!overview.loyaltyQrReady" class="empty-state">
-          Para activar la tarjeta privada con QR, ejecuta primero
-          <code>supabase/SQL_TARJETA_QR.sql</code> en Supabase (SQL Editor).
+          No se pudo verificar la tabla de QR al cargar. Aun así puedes
+          intentar generar: si Supabase lo rechaza, verás el error aquí y
+          deberás ejecutar <code>supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql</code>.
         </p>
 
-        <div v-if="issuedQr" class="qr-issued-box">
+        <div v-if="issuedQr" ref="issuedQrBoxRef" class="qr-issued-box">
           <img
             :src="issuedQr.qrDataUrl"
             :alt="`Código QR de la tarjeta privada de ${issuedQr.customerName}`"
@@ -1790,15 +1984,19 @@ onUnmounted(() => {
                 <td>{{ cust.appointmentsCount }}</td>
                 <td>
                   <div class="rewards-actions">
-                    <a
+                    <button
                       v-if="!cust.archived_at"
-                      :href="buildWhatsAppLoyaltyLink(cust, bookingPublicUrl)"
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      type="button"
                       class="wa-btn"
+                      :disabled="actionLoadingId === `${cust.id}-wa-card`"
+                      @click="handleSendCardWhatsApp(cust)"
                     >
-                      📲 WhatsApp
-                    </a>
+                      {{
+                        actionLoadingId === `${cust.id}-wa-card`
+                          ? 'Generando tarjeta…'
+                          : '📲 Enviar tarjeta por WhatsApp'
+                      }}
+                    </button>
                     <button
                       v-if="!cust.archived_at && cust.loyalty?.facial_reward_available"
                       type="button"
@@ -1824,7 +2022,13 @@ onUnmounted(() => {
                       :disabled="actionLoadingId === `${cust.id}-qr`"
                       @click="handleIssueQr(cust)"
                     >
-                      {{ cust.loyaltyCardIssuedAt ? 'Regenerar QR' : 'Generar QR' }}
+                      {{
+                        actionLoadingId === `${cust.id}-qr`
+                          ? 'Generando…'
+                          : cust.loyaltyCardIssuedAt
+                            ? 'Regenerar QR'
+                            : 'Generar QR'
+                      }}
                     </button>
                     <button
                       v-if="!cust.archived_at && cust.loyaltyCardIssuedAt"
@@ -1833,7 +2037,11 @@ onUnmounted(() => {
                       :disabled="actionLoadingId === `${cust.id}-qr-revoke`"
                       @click="handleRevokeQr(cust)"
                     >
-                      Revocar QR
+                      {{
+                        actionLoadingId === `${cust.id}-qr-revoke`
+                          ? 'Revocando…'
+                          : 'Revocar QR'
+                      }}
                     </button>
                     <span
                       v-if="
@@ -1852,7 +2060,11 @@ onUnmounted(() => {
                       :disabled="actionLoadingId === `${cust.id}-archive`"
                       @click="handleArchiveCustomer(cust)"
                     >
-                      Eliminar contacto
+                      {{
+                        actionLoadingId === `${cust.id}-archive`
+                          ? 'Eliminando…'
+                          : 'Eliminar contacto'
+                      }}
                     </button>
                     <button
                       v-if="cust.archived_at"
@@ -1861,7 +2073,11 @@ onUnmounted(() => {
                       :disabled="actionLoadingId === `${cust.id}-restore`"
                       @click="handleRestoreCustomer(cust)"
                     >
-                      Restaurar
+                      {{
+                        actionLoadingId === `${cust.id}-restore`
+                          ? 'Restaurando…'
+                          : 'Restaurar'
+                      }}
                     </button>
                     <button
                       v-if="cust.appointmentsCount === 0"
@@ -1870,9 +2086,21 @@ onUnmounted(() => {
                       :disabled="actionLoadingId === `${cust.id}-delete`"
                       @click="handleDeleteCustomer(cust)"
                     >
-                      Eliminar definitivamente
+                      {{
+                        actionLoadingId === `${cust.id}-delete`
+                          ? 'Eliminando…'
+                          : 'Eliminar definitivamente'
+                      }}
                     </button>
                   </div>
+                  <p
+                    v-if="customerActionMsg[cust.id]"
+                    class="customer-action-msg"
+                    :class="{ error: !customerActionMsg[cust.id].ok }"
+                    role="status"
+                  >
+                    {{ customerActionMsg[cust.id].text }}
+                  </p>
                 </td>
               </tr>
             </tbody>
@@ -3036,4 +3264,86 @@ onUnmounted(() => {
   .admin-drawer { transition: none; }
 }
 
+
+/* Avisos siempre visibles + confirmación dentro de la app */
+.admin-toasts {
+  position: fixed;
+  left: 50%;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 90;
+  width: min(560px, calc(100vw - 1.5rem));
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.admin-toast {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+}
+.admin-toast button {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font-size: 1rem;
+  cursor: pointer;
+}
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.68);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.confirm-card {
+  width: min(460px, 100%);
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  box-shadow: 0 24px 55px rgba(0, 0, 0, 0.6);
+}
+.confirm-card h3 { margin: 0; color: var(--cream); }
+.confirm-card p { margin: 0; color: var(--text-muted); line-height: 1.5; }
+.confirm-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+.confirm-actions > * { min-height: 48px; }
+.btn-danger-solid {
+  padding: 0.72rem 1.05rem;
+  border-radius: 12px;
+  border: 1px solid rgba(217, 56, 41, 0.7);
+  background: #b3261e;
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+.customer-action-msg {
+  margin: 0.55rem 0 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #c8f9d8;
+}
+.customer-action-msg.error { color: #ffb4ad; }
+.wa-btn { border: 0; cursor: pointer; font: inherit; }
+.wa-btn:disabled, .reward-btn:disabled { opacity: 0.65; cursor: wait; }
+@media (prefers-reduced-motion: reduce) {
+  .admin-toasts { transition: none; }
+}
 </style>
