@@ -50,7 +50,8 @@ a {
 
 button,
 input,
-select {
+select,
+textarea {
   font-family: inherit;
 }
 
@@ -139,4 +140,28 @@ select {
 .btn-secondary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+img,
+iframe {
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  body,
+  #app {
+    min-height: 100dvh;
+  }
+
+  /* Evita el zoom automático de iOS al enfocar campos. */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  .btn-primary,
+  .btn-secondary {
+    min-height: 44px;
+  }
 }

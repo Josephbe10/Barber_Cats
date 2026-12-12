@@ -798,7 +798,7 @@ onUnmounted(() => {
 
 .mode-switcher {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 0.65rem;
   padding: 0.45rem;
   border-radius: 16px;
@@ -871,7 +871,7 @@ onUnmounted(() => {
 
 .booking-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(290px, 0.9fr);
+  grid-template-columns: minmax(0, 1.45fr) minmax(min(290px, 100%), 0.9fr);
   gap: 1.25rem;
   align-items: start;
 }
@@ -941,7 +941,7 @@ onUnmounted(() => {
 
 .services-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 0.75rem;
 }
 
@@ -1338,7 +1338,7 @@ onUnmounted(() => {
 .confirm-details {
   margin: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
   gap: 0.85rem;
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -1379,7 +1379,7 @@ onUnmounted(() => {
 
 .location-card {
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(280px, 1.1fr);
+  grid-template-columns: minmax(0, 0.9fr) minmax(min(280px, 100%), 1.1fr);
   align-items: stretch;
   gap: 1rem;
   padding: 1.25rem 1.4rem;
@@ -1481,4 +1481,168 @@ onUnmounted(() => {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+@media (max-width: 640px) {
+  .booking-page {
+    gap: 1rem;
+  }
+
+  .hero-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1rem;
+    padding: 1rem;
+    border-radius: 18px;
+  }
+
+  .hero-left {
+    flex: none;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.65rem;
+    min-width: 0;
+  }
+
+  .hero-logo {
+    width: 52px;
+    height: 52px;
+  }
+
+  .hero-copy {
+    min-width: 0;
+  }
+
+  .hero-copy h1 {
+    font-size: 1.42rem;
+  }
+
+  .hero-copy p {
+    font-size: 0.9rem;
+  }
+
+  .hero-badges {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+  }
+
+  .info-chip {
+    padding: 0.6rem 0.7rem;
+  }
+
+  .mode-switcher {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+    padding: 0.4rem;
+  }
+
+  .mode-btn {
+    min-height: 48px;
+    padding: 0.6rem 0.4rem;
+    font-size: 0.86rem;
+    line-height: 1.25;
+  }
+
+  .card-block,
+  .summary-panel,
+  .chatbot-tips {
+    padding: 1rem;
+    border-radius: 16px;
+  }
+
+  .right-summary {
+    position: static;
+  }
+
+  .services-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .service-card {
+    min-height: 64px;
+  }
+
+  .days-strip {
+    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  }
+
+  .day-pill {
+    min-height: 64px;
+  }
+
+  .calendar-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .date-input-label {
+    justify-content: space-between;
+    min-height: 44px;
+  }
+
+  .date-input-label input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .slots-matrix {
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  }
+
+  .slot-btn {
+    min-height: 48px;
+  }
+
+  .field input {
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  .checkbox-field {
+    align-items: center;
+    min-height: 44px;
+    padding-block: 0.35rem;
+  }
+
+  .checkbox-field input {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    margin: 0;
+  }
+
+  .confirmation-body {
+    padding: 1.1rem;
+  }
+
+  .confirm-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .confirm-actions > * {
+    min-height: 44px;
+  }
+
+  .location-card {
+    padding: 1rem;
+  }
+
+  .location-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .location-map,
+  .location-map iframe {
+    min-height: 200px;
+  }
+
+  .hours-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
 </style>

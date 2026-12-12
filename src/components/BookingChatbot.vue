@@ -1257,4 +1257,101 @@ onUnmounted(() => {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+@media (max-width: 640px) {
+  .chatbot-card {
+    height: min(620px, calc(100dvh - 7rem));
+    max-height: calc(100dvh - 7rem);
+    border-radius: 16px;
+  }
+
+  .chatbot-card.is-drawer {
+    height: 100dvh;
+    max-height: 100dvh;
+    border: none;
+    border-radius: 0;
+  }
+
+  .chatbot-header {
+    padding: calc(0.65rem + env(safe-area-inset-top, 0px)) 0.8rem 0.65rem;
+    gap: 0.5rem;
+  }
+
+  .bot-avatar {
+    width: 40px;
+    height: 40px;
+  }
+
+  .bot-identity {
+    gap: 0.55rem;
+    min-width: 0;
+  }
+
+  .icon-btn,
+  .close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.55rem 0.7rem;
+  }
+
+  .chat-feed {
+    padding: 0.85rem 0.8rem;
+  }
+
+  .bubble {
+    max-width: 88%;
+  }
+
+  .interactive-stage {
+    margin-left: 0;
+  }
+
+  .quick-service-btn {
+    min-height: 56px;
+  }
+
+  .date-chip {
+    min-height: 52px;
+    min-width: 72px;
+  }
+
+  .custom-date-picker input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .time-chip {
+    min-height: 44px;
+    padding: 0.6rem 0.8rem;
+  }
+
+  .link-change {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0.5rem 0.25rem;
+  }
+
+  .summary-actions > * {
+    min-height: 44px;
+  }
+
+  .chat-input-bar {
+    padding: 0.65rem 0.75rem calc(0.65rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .chat-input-bar input {
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  .send-btn {
+    min-width: 76px;
+    min-height: 48px;
+  }
+}
+
 </style>
