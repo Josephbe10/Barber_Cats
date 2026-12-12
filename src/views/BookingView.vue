@@ -6,7 +6,7 @@ import {
   clearRememberedCustomer,
   loadRememberedCustomer,
   maskedPhone,
-  rememberedFirstName,
+  matchesRememberedPhone,
   saveRememberedCustomer,
   type RememberedCustomer,
 } from '../lib/rememberedCustomer'
@@ -53,7 +53,9 @@ const selectedTimeValue = ref<string>('')
 const fullName = ref('')
 const phone = ref('')
 const rememberedCustomer = ref<RememberedCustomer | null>(null)
-const editingRemembered = ref(false)
+const recognizedByPhone = ref(false)
+const nameAutofilled = ref(false)
+let recognitionRequest = 0
 const marketingOptIn = ref(false)
 
 const activePromos = ref<PromotionItem[]>([])
@@ -135,20 +137,6 @@ const effectivePrice = computed(() => {
   return selectedService.value?.price ?? 0
 })
 
-const rememberedMatchesForm = computed(
-  () =>
-    rememberedCustomer.value !== null &&
-    fullName.value.trim() === rememberedCustomer.value.fullName &&
-    normalizePhone(phone.value) === rememberedCustomer.value.phone
-)
-
-const showRememberedSummary = computed(
-  () => rememberedCustomer.value !== null && !editingRemembered.value
-)
-const showIdentityFields = computed(
-  () => rememberedCustomer.value === null || editingRemembered.value
-)
-
 const canSubmit = computed(() => {
   const thursdayOk =
     !isPromoThursdaySelected.value || selectedDateIsThursday.value
@@ -227,21 +215,43 @@ function applyCustomDate() {
   confirmedBooking.value = null
 }
 
-function applyRememberedCustomer() {
-  const profile = loadRememberedCustomer()
-  rememberedCustomer.value = profile
-  editingRemembered.value = false
-  if (!profile) return
-  fullName.value = profile.fullName
-  phone.value = profile.phone
+async function loadRememberedProfileSilently() {
+  rememberedCustomer.value = await loadRememberedCustomer()
+}
+
+async function checkPhoneRecognition() {
+  const request = ++recognitionRequest
+  const currentPhone = normalizePhone(phone.value)
+  if (!rememberedCustomer.value || !isValidPhone(currentPhone)) {
+    if (recognizedByPhone.value && nameAutofilled.value) fullName.value = ''
+    recognizedByPhone.value = false
+    nameAutofilled.value = false
+    return
+  }
+  const matches = await matchesRememberedPhone(
+    rememberedCustomer.value,
+    currentPhone
+  )
+  if (request !== recognitionRequest) return
+  if (matches) {
+    if (!fullName.value.trim() || nameAutofilled.value) {
+      fullName.value = rememberedCustomer.value.fullName
+      nameAutofilled.value = true
+    }
+    recognizedByPhone.value = true
+  } else {
+    if (recognizedByPhone.value && nameAutofilled.value) fullName.value = ''
+    recognizedByPhone.value = false
+    nameAutofilled.value = false
+  }
 }
 
 function forgetRememberedCustomer() {
   clearRememberedCustomer()
   rememberedCustomer.value = null
-  editingRemembered.value = false
-  fullName.value = ''
-  phone.value = ''
+  if (nameAutofilled.value) fullName.value = ''
+  recognizedByPhone.value = false
+  nameAutofilled.value = false
 }
 
 async function handleSubmitBooking() {
@@ -263,8 +273,7 @@ async function handleSubmitBooking() {
           : null,
     })
     confirmedBooking.value = result
-    editingRemembered.value = false
-    rememberedCustomer.value = saveRememberedCustomer({
+    rememberedCustomer.value = await saveRememberedCustomer({
       fullName: result.customer.full_name,
       phone: result.customer.phone,
     })
@@ -279,25 +288,23 @@ async function handleSubmitBooking() {
   }
 }
 
-function handleBotBooked(result: BookingResult) {
-  rememberedCustomer.value = loadRememberedCustomer()
-  editingRemembered.value = false
-  fullName.value = result.customer.full_name
-  phone.value = result.customer.phone
-  void loadDayAvailability(selectedDate.value)
-}
-
-function handleBotProfileForgotten() {
-  rememberedCustomer.value = null
-  editingRemembered.value = false
+async function handleBotBooked(_result: BookingResult) {
+  rememberedCustomer.value = await loadRememberedCustomer()
+  recognizedByPhone.value = false
+  nameAutofilled.value = false
   fullName.value = ''
   phone.value = ''
+  void loadDayAvailability(selectedDate.value)
 }
 
 function resetForNewBooking() {
   confirmedBooking.value = null
   submitError.value = ''
   selectedTimeValue.value = ''
+  recognizedByPhone.value = false
+  nameAutofilled.value = false
+  fullName.value = ''
+  phone.value = ''
 }
 
 function goToLoyalty() {
@@ -306,6 +313,20 @@ function goToLoyalty() {
 
 watch(selectedDate, (newDate) => {
   void loadDayAvailability(newDate)
+})
+
+watch(phone, () => {
+  void checkPhoneRecognition()
+})
+
+watch(fullName, (value) => {
+  if (
+    nameAutofilled.value &&
+    rememberedCustomer.value &&
+    value.trim() !== rememberedCustomer.value.fullName
+  ) {
+    nameAutofilled.value = false
+  }
 })
 
 function applyPromoFromQuery() {
@@ -332,7 +353,7 @@ watch(
 )
 
 onMounted(async () => {
-  applyRememberedCustomer()
+  void loadRememberedProfileSilently()
   const [loadedServices, promoRes] = await Promise.all([
     fetchServices(),
     fetchActivePromotions(),
@@ -360,7 +381,6 @@ onUnmounted(() => {
     <!-- Hero con identidad oficial The Barber Cats -->
     <header
       class="hero-banner"
-      :class="{ 'hero-returning': rememberedCustomer && !confirmedBooking }"
     >
       <div class="hero-left">
         <img
@@ -370,27 +390,11 @@ onUnmounted(() => {
         />
         <div class="hero-copy">
           <span class="hero-kicker">THE BARBER CATS · BARBERÍA CLÁSICA</span>
-          <h1 v-if="rememberedCustomer && rememberedMatchesForm && !confirmedBooking">
-            Hola de nuevo, {{ rememberedFirstName(rememberedCustomer) }} 👋
-          </h1>
-          <h1 v-else>Reserva tu corte al instante</h1>
-          <p v-if="rememberedCustomer && !confirmedBooking">
-            Elige servicio, fecha y hora. Tus datos ya están listos.
-          </p>
-          <p v-else>
+          <h1>Reserva tu corte al instante</h1>
+          <p>
             Horarios disponibles en tiempo real de
             <strong>10:00 AM a 9:00 PM</strong>. Agenda desde la vista visual o
             con nuestro <strong>Chatbot Asistente</strong>.
-          </p>
-          <p
-            v-if="rememberedCustomer && activeMode === 'visual' && !confirmedBooking"
-            class="identity-line"
-            aria-live="polite"
-          >
-            <span>Datos listos · Teléfono {{ maskedPhone(rememberedCustomer.phone) }}</span>
-            <button type="button" class="identity-change" @click="editingRemembered = true">
-              Cambiar
-            </button>
           </p>
         </div>
       </div>
@@ -438,7 +442,6 @@ onUnmounted(() => {
         :services="services"
         :embedded="true"
         @booked="handleBotBooked"
-        @profile-forgotten="handleBotProfileForgotten"
       />
       <aside class="chatbot-tips">
         <h3>¿Cómo funciona el Chatbot?</h3>
@@ -452,9 +455,8 @@ onUnmounted(() => {
             Estudiantes, el bot solo habilita los días jueves.
           </li>
           <li>
-            <strong>3. Reconocimiento en este teléfono:</strong> Si ya agendaste
-            desde este navegador, te saludamos por tu nombre sin pedirte otra vez
-            tus datos.
+            <strong>3. Reconocimiento en este teléfono:</strong> Al ingresar tu teléfono, si ya agendaste
+            desde este navegador, completamos tu nombre para agendar más rápido.
           </li>
         </ul>
       </aside>
@@ -675,7 +677,7 @@ onUnmounted(() => {
                 <span class="step-num">4</span>
                 <div>
                   <h2>Tus datos y confirmación</h2>
-                  <p>{{ showRememberedSummary ? 'Solo confirma tu horario' : 'Completa tus datos para apartar' }}</p>
+                  <p>Completa tus datos para apartar</p>
                 </div>
               </div>
 
@@ -702,14 +704,6 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <div v-if="showRememberedSummary && rememberedCustomer" class="identity-summary">
-                <span>✓ Datos listos · Teléfono {{ maskedPhone(rememberedCustomer.phone) }}</span>
-                <button type="button" class="identity-change" @click="editingRemembered = true">
-                  Cambiar
-                </button>
-              </div>
-
-              <template v-if="showIdentityFields">
                 <label class="field">
                   <span>WhatsApp / Teléfono (10 dígitos)</span>
                   <input
@@ -732,27 +726,23 @@ onUnmounted(() => {
                   />
                 </label>
 
-                <div v-if="rememberedCustomer && editingRemembered" class="identity-editor-actions">
-                  <button
-                    type="button"
-                    class="identity-use"
-                    :disabled="fullName.trim().length < 2 || !isValidPhone(phone)"
-                    @click="editingRemembered = false"
-                  >
-                    Usar estos datos
-                  </button>
+                <p
+                  v-if="recognizedByPhone"
+                  class="recognition-note"
+                  aria-live="polite"
+                >
+                  ✓ Qué bueno verte de nuevo. Ya completamos tu nombre.
                   <button
                     type="button"
                     class="identity-forget"
                     @click="forgetRememberedCustomer"
                   >
-                    No soy yo
+                    Olvidar mis datos
                   </button>
-                </div>
-                <p v-if="rememberedCustomer && editingRemembered" class="identity-note">
-                  Se recuerda solo en este teléfono. Al confirmar, se actualiza.
                 </p>
-              </template>
+                <p class="identity-note">
+                  Solo recordamos tus datos en este teléfono para agendar más rápido.
+                </p>
 
               <label class="checkbox-field">
                 <input v-model="marketingOptIn" type="checkbox" />
@@ -908,66 +898,15 @@ onUnmounted(() => {
   color: var(--cream);
 }
 
-.identity-line {
+.recognition-note {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.15rem 0.45rem;
-  margin-top: 0.45rem !important;
-  font-size: 0.88rem !important;
-}
-
-.identity-change {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 0.35rem;
-  border: 0;
-  background: transparent;
-  color: var(--cream);
-  font: inherit;
-  font-weight: 800;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-
-.identity-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  min-height: 48px;
-  padding: 0.15rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text-muted);
+  gap: 0 0.5rem;
+  margin: 0;
+  color: var(--success);
   font-size: 0.9rem;
-}
-
-.identity-editor-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.identity-use {
-  min-height: 44px;
-  padding: 0.55rem 0.85rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-strong);
-  font: inherit;
   font-weight: 700;
-  cursor: pointer;
-}
-
-.identity-use:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .identity-forget {
@@ -1719,44 +1658,12 @@ onUnmounted(() => {
     gap: 0.55rem;
   }
 
-  .hero-returning {
-    gap: 0;
-    padding: 0.9rem 1rem;
-  }
-
-  .hero-returning .hero-left {
-    flex-direction: row;
-    align-items: center;
-    gap: 0.8rem;
-  }
-
-  .hero-returning .hero-logo {
-    display: none;
-  }
-
-  .hero-returning .hero-kicker {
-    display: none;
-  }
-
-  .hero-returning .hero-copy h1 {
-    font-size: 1.3rem;
-  }
-
-  .hero-returning .hero-badges {
-    display: none;
-  }
-
-  .identity-line {
-    margin-top: 0.1rem !important;
-    font-size: 0.82rem !important;
-  }
-
-  @media (min-width: 361px) {
-    .identity-line {
-      flex-wrap: nowrap;
-      white-space: nowrap;
-    }
-  }
+  
+  
+  
+  
+  
+  
 
   .info-chip {
     padding: 0.6rem 0.7rem;

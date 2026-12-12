@@ -1,12 +1,16 @@
 export interface RememberedCustomer {
-  version: 1
+  version: 2
   fullName: string
-  phone: string
+  phoneHash: string
+  phoneSalt: string
+  phoneLast4: string
   savedAt: number
   expiresAt: number
 }
 
-const STORAGE_KEY = 'barber-cats:remembered-customer:v1'
+const STORAGE_KEY = 'barber-cats:remembered-customer:v2'
+const LEGACY_STORAGE_KEY = 'barber-cats:remembered-customer:v1'
+const HASH_CONTEXT = 'barber-cats:remembered-phone:v2'
 const REMEMBER_DAYS = 180
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -25,81 +29,158 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function randomSalt(): string {
+  const bytes = new Uint8Array(16)
+  window.crypto.getRandomValues(bytes)
+  return bytesToHex(bytes)
+}
+
+async function hashPhone(phone: string, salt: string): Promise<string> {
+  const data = new TextEncoder().encode(`${HASH_CONTEXT}:${salt}:${phone}`)
+  const digest = await window.crypto.subtle.digest('SHA-256', data)
+  return bytesToHex(new Uint8Array(digest))
+}
+
+function validDates(savedAt: unknown, expiresAt: unknown): boolean {
+  const now = Date.now()
+  return (
+    typeof savedAt === 'number' &&
+    typeof expiresAt === 'number' &&
+    Number.isFinite(savedAt) &&
+    Number.isFinite(expiresAt) &&
+    savedAt <= now + DAY_MS &&
+    expiresAt > now
+  )
+}
+
+async function buildProfile(input: {
+  fullName: string
+  phone: string
+  savedAt?: number
+  expiresAt?: number
+}): Promise<RememberedCustomer | null> {
+  const fullName = sanitizeName(input.fullName)
+  const phone = sanitizePhone(input.phone)
+  if (fullName.length < 2 || !phone || !window.crypto?.subtle) return null
+  const now = Date.now()
+  const phoneSalt = randomSalt()
+  return {
+    version: 2,
+    fullName,
+    phoneHash: await hashPhone(phone, phoneSalt),
+    phoneSalt,
+    phoneLast4: phone.slice(-4),
+    savedAt: input.savedAt ?? now,
+    expiresAt: input.expiresAt ?? now + REMEMBER_DAYS * DAY_MS,
+  }
+}
+
 /**
  * Perfil mínimo guardado solo en este navegador después de una cita exitosa.
+ * El teléfono completo no se guarda: solo una huella SHA-256 con sal local.
  * Nunca se consulta al servidor por teléfono para reconocer a un cliente.
  */
-export function loadRememberedCustomer(): RememberedCustomer | null {
+export async function loadRememberedCustomer(): Promise<RememberedCustomer | null> {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-
-    const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed) || parsed.version !== 1) {
-      clearRememberedCustomer()
-      return null
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw)
+      if (!isRecord(parsed) || parsed.version !== 2) {
+        clearRememberedCustomer()
+        return null
+      }
+      const fullName = sanitizeName(parsed.fullName)
+      const phoneHash = typeof parsed.phoneHash === 'string' ? parsed.phoneHash : ''
+      const phoneSalt = typeof parsed.phoneSalt === 'string' ? parsed.phoneSalt : ''
+      const phoneLast4 = typeof parsed.phoneLast4 === 'string' ? parsed.phoneLast4 : ''
+      if (
+        fullName.length < 2 ||
+        !/^[a-f0-9]{64}$/.test(phoneHash) ||
+        !/^[a-f0-9]{32}$/.test(phoneSalt) ||
+        !/^\d{4}$/.test(phoneLast4) ||
+        !validDates(parsed.savedAt, parsed.expiresAt)
+      ) {
+        clearRememberedCustomer()
+        return null
+      }
+      return {
+        version: 2,
+        fullName,
+        phoneHash,
+        phoneSalt,
+        phoneLast4,
+        savedAt: parsed.savedAt as number,
+        expiresAt: parsed.expiresAt as number,
+      }
     }
 
-    const fullName = sanitizeName(parsed.fullName)
-    const phone = sanitizePhone(parsed.phone)
-    const savedAt = typeof parsed.savedAt === 'number' ? parsed.savedAt : NaN
-    const expiresAt =
-      typeof parsed.expiresAt === 'number' ? parsed.expiresAt : NaN
-    const now = Date.now()
-
+    // Migración segura del formato anterior: se convierte a huella y se
+    // elimina de inmediato el teléfono en texto plano.
+    const legacyRaw = window.localStorage.getItem(LEGACY_STORAGE_KEY)
+    if (!legacyRaw) return null
+    const legacy: unknown = JSON.parse(legacyRaw)
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY)
     if (
-      fullName.length < 2 ||
-      !phone ||
-      !Number.isFinite(savedAt) ||
-      !Number.isFinite(expiresAt) ||
-      savedAt > now + DAY_MS ||
-      expiresAt <= now
+      !isRecord(legacy) ||
+      legacy.version !== 1 ||
+      !validDates(legacy.savedAt, legacy.expiresAt)
     ) {
-      clearRememberedCustomer()
       return null
     }
-
-    return { version: 1, fullName, phone, savedAt, expiresAt }
+    const migrated = await buildProfile({
+      fullName: sanitizeName(legacy.fullName),
+      phone: sanitizePhone(legacy.phone),
+      savedAt: legacy.savedAt as number,
+      expiresAt: legacy.expiresAt as number,
+    })
+    if (!migrated) return null
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated))
+    return migrated
   } catch {
     return null
   }
 }
 
-export function saveRememberedCustomer(input: {
+export async function saveRememberedCustomer(input: {
   fullName: string
   phone: string
-}): RememberedCustomer | null {
-  const fullName = sanitizeName(input.fullName)
-  const phone = sanitizePhone(input.phone)
-  if (fullName.length < 2 || !phone) return null
-
-  const now = Date.now()
-  const profile: RememberedCustomer = {
-    version: 1,
-    fullName,
-    phone,
-    savedAt: now,
-    expiresAt: now + REMEMBER_DAYS * DAY_MS,
-  }
-
+}): Promise<RememberedCustomer | null> {
   try {
+    const profile = await buildProfile(input)
+    if (!profile) return null
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(profile))
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY)
     return profile
   } catch {
     return null
   }
 }
 
-export function clearRememberedCustomer(): void {
+export async function matchesRememberedPhone(
+  profile: RememberedCustomer | null,
+  rawPhone: string
+): Promise<boolean> {
+  if (!profile || !window.crypto?.subtle) return false
+  const phone = sanitizePhone(rawPhone)
+  if (!phone || phone.slice(-4) !== profile.phoneLast4) return false
   try {
-    window.localStorage.removeItem(STORAGE_KEY)
+    return (await hashPhone(phone, profile.phoneSalt)) === profile.phoneHash
   } catch {
-    // Algunos navegadores bloquean el almacenamiento; la cita no debe fallar.
+    return false
   }
 }
 
-export function rememberedFirstName(profile: RememberedCustomer): string {
-  return profile.fullName.split(' ')[0] ?? profile.fullName
+export function clearRememberedCustomer(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY)
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY)
+  } catch {
+    // Algunos navegadores bloquean el almacenamiento; la cita no debe fallar.
+  }
 }
 
 export function maskedPhone(phone: string): string {

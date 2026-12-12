@@ -19,10 +19,9 @@ import {
   type TimeSlot,
 } from '../services/barberService'
 import {
-  clearRememberedCustomer,
   loadRememberedCustomer,
   maskedPhone,
-  rememberedFirstName,
+  matchesRememberedPhone,
   saveRememberedCustomer,
   type RememberedCustomer,
 } from '../lib/rememberedCustomer'
@@ -31,7 +30,6 @@ type ChatStep =
   | 'service'
   | 'date'
   | 'time'
-  | 'identity'
   | 'phone'
   | 'name'
   | 'confirm'
@@ -57,7 +55,6 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   booked: [result: BookingResult]
-  'profile-forgotten': []
   close: []
 }>()
 
@@ -162,7 +159,7 @@ async function initChat() {
   selectedSlot.value = null
   customerName.value = ''
   customerPhone.value = ''
-  rememberedCustomer.value = loadRememberedCustomer()
+  rememberedCustomer.value = await loadRememberedCustomer()
   daySlots.value = []
   bookingResult.value = null
   step.value = 'service'
@@ -173,9 +170,7 @@ async function initChat() {
   }
 
   await pushBotMessage(
-    rememberedCustomer.value
-      ? `Hola de nuevo, ${rememberedFirstName(rememberedCustomer.value)} 👋 ¿Qué servicio te gustaría?`
-      : '¡Hola! Soy el asistente de The Barber Cats 🐱💈 Te ayudo a agendar tu cita (10:00 AM a 9:00 PM). ¿Qué servicio te gustaría?',
+    '¡Hola! Soy el asistente de The Barber Cats 🐱💈 Te ayudo a agendar tu cita (10:00 AM a 9:00 PM). ¿Qué servicio te gustaría?',
     120
   )
 }
@@ -255,39 +250,6 @@ async function handleCustomDateChange() {
   await chooseDate(chosen)
 }
 
-async function askRememberedIdentity(slotLabel: string) {
-  if (!rememberedCustomer.value) return false
-  step.value = 'identity'
-  await pushBotMessage(
-    `Listo, ${slotLabel}. ¿Uso tus datos guardados (${maskedPhone(rememberedCustomer.value.phone)})?`
-  )
-  return true
-}
-
-async function useRememberedCustomer() {
-  if (!rememberedCustomer.value) return
-  customerName.value = rememberedCustomer.value.fullName
-  customerPhone.value = rememberedCustomer.value.phone
-  pushUserMessage(`Sí, soy ${rememberedFirstName(rememberedCustomer.value)}`)
-  step.value = 'confirm'
-  await pushBotMessage(
-    'Perfecto. Revisa el resumen y confirma tu cita:'
-  )
-}
-
-async function useOtherCustomerData() {
-  clearRememberedCustomer()
-  rememberedCustomer.value = null
-  customerName.value = ''
-  customerPhone.value = ''
-  emit('profile-forgotten')
-  pushUserMessage('Cambiar datos')
-  step.value = 'phone'
-  await pushBotMessage(
-    'De acuerdo. Escribe el teléfono (10 dígitos) para esta cita:'
-  )
-}
-
 async function chooseSlot(slot: TimeSlot) {
   if (!slot.available) return
   selectedSlot.value = slot
@@ -298,8 +260,6 @@ async function chooseSlot(slot: TimeSlot) {
     await pushBotMessage('Perfecto, revisa el resumen y confirma tu cita:')
     return
   }
-
-  if (await askRememberedIdentity(slot.label)) return
 
   step.value = 'phone'
   await pushBotMessage(
@@ -376,7 +336,7 @@ async function handleSendText() {
   userInput.value = ''
 
   if (step.value === 'phone') {
-    pushUserMessage(raw)
+    pushUserMessage(isValidPhone(raw) ? maskedPhone(raw) : raw)
     if (!isValidPhone(raw)) {
       await pushBotMessage(
         'Ese número parece incompleto. Escribe al menos 10 dígitos (ej. 5512345678).'
@@ -384,9 +344,19 @@ async function handleSendText() {
       return
     }
     customerPhone.value = normalizePhone(raw)
+    if (
+      await matchesRememberedPhone(rememberedCustomer.value, customerPhone.value)
+    ) {
+      customerName.value = rememberedCustomer.value?.fullName ?? ''
+      step.value = 'confirm'
+      await pushBotMessage(
+        'Perfecto, ya te reconocimos en este teléfono. Solo confirma tu cita:'
+      )
+      return
+    }
     step.value = 'name'
     await pushBotMessage(
-      '¡Bienvenido a The Barber Cats! Es un gusto atenderte. ¿Cuál es tu nombre completo para registrarte?'
+      'Gracias. ¿Cuál es tu nombre completo para registrar tu cita?'
     )
     return
   }
@@ -464,7 +434,6 @@ async function handleSendText() {
     const slot = daySlots.value.find((s) => s.value === parsedTime)
     if (slot?.available) {
       selectedSlot.value = slot
-      if (await askRememberedIdentity(slot.label)) return
       step.value = 'phone'
       await pushBotMessage(
         `¡Genial! ${selectedService.value.name} el ${formatDateLong(selectedDate.value)} a las ${slot.label} está libre. Escribe tu número de WhatsApp (10 dígitos):`
@@ -512,7 +481,7 @@ async function confirmBookingFromBot() {
       marketingOptIn: false,
     })
     bookingResult.value = result
-    rememberedCustomer.value = saveRememberedCustomer({
+    rememberedCustomer.value = await saveRememberedCustomer({
       fullName: result.customer.full_name,
       phone: result.customer.phone,
     })
@@ -721,22 +690,6 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Identidad recordada solo en este teléfono -->
-        <div
-          v-else-if="step === 'identity' && rememberedCustomer"
-          class="identity-inline"
-        >
-          <span>Datos listos · Teléfono {{ maskedPhone(rememberedCustomer.phone) }}</span>
-          <div class="identity-actions">
-            <button type="button" class="btn-primary" @click="useRememberedCustomer">
-              Continuar
-            </button>
-            <button type="button" class="identity-change" @click="useOtherCustomerData">
-              Cambiar
-            </button>
-          </div>
-        </div>
-
         <!-- Paso 6: Confirmación -->
         <div v-else-if="step === 'confirm'" class="summary-card">
           <h3>Resumen de tu cita</h3>
@@ -807,20 +760,18 @@ onUnmounted(() => {
         v-model="userInput"
         type="text"
         :placeholder="
-          step === 'identity'
-            ? 'Elige una opción para continuar...'
-            : step === 'phone'
+          step === 'phone'
               ? 'Escribe tu teléfono (10 dígitos)...'
               : step === 'name'
                 ? 'Escribe tu nombre completo...'
                 : 'Ej: Corte mañana a las 4 pm...'
         "
-        :disabled="submitting || step === 'identity' || step === 'confirm' || step === 'done'"
+        :disabled="submitting || step === 'confirm' || step === 'done'"
       />
       <button
         type="submit"
         class="send-btn"
-        :disabled="!userInput.trim() || submitting || step === 'identity' || step === 'confirm' || step === 'done'"
+        :disabled="!userInput.trim() || submitting || step === 'confirm' || step === 'done'"
       >
         Enviar
       </button>
@@ -1233,43 +1184,6 @@ onUnmounted(() => {
   color: var(--cream);
 }
 
-.identity-inline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.35rem 0.75rem;
-  padding: 0.35rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text-muted);
-  font-size: 0.9rem;
-}
-
-.identity-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.identity-actions .btn-primary {
-  min-height: 44px;
-  padding: 0.55rem 0.9rem;
-}
-
-.identity-change {
-  min-height: 44px;
-  padding: 0 0.4rem;
-  border: 0;
-  background: transparent;
-  color: var(--cream);
-  font: inherit;
-  font-weight: 800;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
 
 .summary-card,
 .done-card {
