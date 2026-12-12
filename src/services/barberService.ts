@@ -864,12 +864,23 @@ export async function archiveCustomer(
   })
   if (error) {
     throw new Error(
-      /admin_archive_customer|archived_at/.test(error.message)
-        ? ADMIN_REPORTS_SQL_HINT
-        : error.message
+      /admin_archive_customer|archived_at|schema cache|Could not find the function/i.test(
+        error.message
+      )
+        ? 'Falta ejecutar supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql en Supabase (SQL Editor) para activar eliminar contactos.'
+        : `No se pudo eliminar el contacto: ${error.message}`
     )
   }
-  const row = (data ?? {}) as { future_cancelled?: number }
+  const row = (data ?? {}) as {
+    archived?: boolean
+    archived_at?: string | null
+    future_cancelled?: number
+  }
+  if (row.archived !== true) {
+    throw new Error(
+      'Supabase no confirmó el archivo del contacto. Ejecuta supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql y vuelve a intentarlo.'
+    )
+  }
   return { futureCancelled: Number(row.future_cancelled ?? 0) }
 }
 
@@ -880,8 +891,8 @@ export async function restoreCustomer(customerId: string): Promise<void> {
   if (error) {
     throw new Error(
       /admin_restore_customer|archived_at/.test(error.message)
-        ? ADMIN_REPORTS_SQL_HINT
-        : error.message
+        ? 'Falta ejecutar supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql en Supabase (SQL Editor).'
+        : `No se pudo restaurar el contacto: ${error.message}`
     )
   }
 }
@@ -896,8 +907,8 @@ export async function deleteCustomerIfNoHistory(
   if (error) {
     throw new Error(
       /admin_delete_customer/.test(error.message)
-        ? ADMIN_REPORTS_SQL_HINT
-        : error.message
+        ? 'Falta ejecutar supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql en Supabase (SQL Editor).'
+        : `No se pudo eliminar el contacto: ${error.message}`
     )
   }
 }
@@ -1228,40 +1239,96 @@ export async function fetchPrivateLoyaltyCard(
 }
 
 /**
- * Genera (o regenera) el QR privado de un cliente. Solo funciona con sesión
- * de administrador: RLS rechaza cualquier otra cuenta. Devuelve el token
- * visible una única vez; en la base de datos queda solo su hash.
+ * Genera (o regenera) el QR privado de un cliente.
+ * Vía principal: RPC admin_issue_loyalty_card_token (security definer,
+ * verifica administrador y confirma la fila escrita). Si la RPC aún no
+ * existe, respaldo directo a la tabla CON verificación de filas: RLS
+ * puede filtrar en silencio (0 filas sin error) y eso antes parecía
+ * que el botón "no hacía nada".
  */
+const ADMIN_ACTIONS_SQL_HINT =
+  'Ejecuta supabase/SQL_CORRECCION_ACCIONES_ADMIN.sql en Supabase (SQL Editor) y vuelve a intentarlo.'
+
+function isMissingRpc(error: { code?: string; message: string }): boolean {
+  return (
+    error.code === 'PGRST202' ||
+    /Could not find the function|schema cache/i.test(error.message)
+  )
+}
+
 export async function issueLoyaltyCardToken(
   customerId: string
 ): Promise<string> {
   const token = generateLoyaltyToken()
   const tokenHash = await hashLoyaltyToken(token)
-  const { error } = await supabase.from('loyalty_card_tokens').upsert(
-    {
-      customer_id: customerId,
-      token_hash: tokenHash,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'customer_id' }
-  )
+  const rpc = await supabase.rpc('admin_issue_loyalty_card_token', {
+    p_customer_id: customerId,
+    p_token_hash: tokenHash,
+  })
+  if (!rpc.error) {
+    const row = (rpc.data ?? {}) as { issued?: boolean }
+    if (row.issued === true) return token
+    throw new Error(
+      `Supabase no confirmó la generación del QR. ${ADMIN_ACTIONS_SQL_HINT}`
+    )
+  }
+  if (!isMissingRpc(rpc.error)) {
+    throw new Error(`No se pudo generar el QR: ${rpc.error.message}`)
+  }
+  const { data, error } = await supabase
+    .from('loyalty_card_tokens')
+    .upsert(
+      {
+        customer_id: customerId,
+        token_hash: tokenHash,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'customer_id' }
+    )
+    .select('customer_id')
   if (error) {
     throw new Error(
-      `No se pudo generar el QR. Verifica que SQL_TARJETA_QR.sql esté ejecutado en Supabase. Detalle: ${error.message}`
+      `No se pudo generar el QR: ${error.message}. ${ADMIN_ACTIONS_SQL_HINT}`
+    )
+  }
+  if (!data || data.length === 0) {
+    throw new Error(
+      `Supabase rechazó guardar el QR por permisos (RLS): no se escribió ninguna fila. ${ADMIN_ACTIONS_SQL_HINT}`
     )
   }
   return token
 }
 
-/** Revoca el QR vigente: el enlace/QR anterior deja de funcionar. */
+/** Revoca el QR vigente y verifica que la fila realmente desapareció. */
 export async function revokeLoyaltyCardToken(
   customerId: string
 ): Promise<void> {
-  const { error } = await supabase
+  const rpc = await supabase.rpc('admin_revoke_loyalty_card_token', {
+    p_customer_id: customerId,
+  })
+  if (!rpc.error) {
+    const row = (rpc.data ?? {}) as { revoked?: boolean }
+    if (row.revoked === true) return
+    throw new Error(
+      `Supabase no confirmó la revocación del QR. ${ADMIN_ACTIONS_SQL_HINT}`
+    )
+  }
+  if (!isMissingRpc(rpc.error)) {
+    throw new Error(`No se pudo revocar el QR: ${rpc.error.message}`)
+  }
+  const { data, error } = await supabase
     .from('loyalty_card_tokens')
     .delete()
     .eq('customer_id', customerId)
+    .select('customer_id')
   if (error) {
-    throw new Error(`No se pudo revocar el QR: ${error.message}`)
+    throw new Error(
+      `No se pudo revocar el QR: ${error.message}. ${ADMIN_ACTIONS_SQL_HINT}`
+    )
+  }
+  if (!data || data.length === 0) {
+    throw new Error(
+      `Supabase no borró el QR por permisos (RLS): sigue activo. ${ADMIN_ACTIONS_SQL_HINT}`
+    )
   }
 }
