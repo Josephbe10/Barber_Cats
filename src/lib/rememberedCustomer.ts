@@ -101,3 +101,8 @@ export function clearRememberedCustomer(): void {
 export function rememberedFirstName(profile: RememberedCustomer): string {
   return profile.fullName.split(' ')[0] ?? profile.fullName
 }
+
+export function maskedPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '')
+  return digits.length >= 4 ? `••• ${digits.slice(-4)}` : '•••'
+}

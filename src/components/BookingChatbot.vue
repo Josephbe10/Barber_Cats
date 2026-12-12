@@ -6,7 +6,6 @@ import {
   fetchAppointmentsByDate,
   fetchServices,
   formatDateLong,
-  formatPhoneDisplay,
   generateDaySlots,
   getAvailableDates,
   isDateThursday,
@@ -22,6 +21,7 @@ import {
 import {
   clearRememberedCustomer,
   loadRememberedCustomer,
+  maskedPhone,
   rememberedFirstName,
   saveRememberedCustomer,
   type RememberedCustomer,
@@ -174,7 +174,7 @@ async function initChat() {
 
   await pushBotMessage(
     rememberedCustomer.value
-      ? `¡Qué bueno verte de nuevo, ${rememberedFirstName(rememberedCustomer.value)}! 🐱💈 Te ayudo a agendar tu próxima cita. ¿Qué servicio te gustaría?`
+      ? `Hola de nuevo, ${rememberedFirstName(rememberedCustomer.value)} 👋 ¿Qué servicio te gustaría?`
       : '¡Hola! Soy el asistente de The Barber Cats 🐱💈 Te ayudo a agendar tu cita (10:00 AM a 9:00 PM). ¿Qué servicio te gustaría?',
     120
   )
@@ -259,7 +259,7 @@ async function askRememberedIdentity(slotLabel: string) {
   if (!rememberedCustomer.value) return false
   step.value = 'identity'
   await pushBotMessage(
-    `Aparté provisionalmente las ${slotLabel}. ¿Continuamos con tus datos guardados en este teléfono, ${rememberedFirstName(rememberedCustomer.value)}?`
+    `Listo, ${slotLabel}. ¿Uso tus datos guardados (${maskedPhone(rememberedCustomer.value.phone)})?`
   )
   return true
 }
@@ -271,7 +271,7 @@ async function useRememberedCustomer() {
   pushUserMessage(`Sí, soy ${rememberedFirstName(rememberedCustomer.value)}`)
   step.value = 'confirm'
   await pushBotMessage(
-    'Perfecto, no necesitas escribir tu nombre ni teléfono otra vez. Revisa el resumen y confirma tu cita:'
+    'Perfecto. Revisa el resumen y confirma tu cita:'
   )
 }
 
@@ -281,10 +281,10 @@ async function useOtherCustomerData() {
   customerName.value = ''
   customerPhone.value = ''
   emit('profile-forgotten')
-  pushUserMessage('No soy yo / Usar otros datos')
+  pushUserMessage('Cambiar datos')
   step.value = 'phone'
   await pushBotMessage(
-    'Listo, borré los datos guardados en este teléfono. Escribe el número de WhatsApp / teléfono (10 dígitos) para esta cita:'
+    'De acuerdo. Escribe el teléfono (10 dígitos) para esta cita:'
   )
 }
 
@@ -724,30 +724,15 @@ onUnmounted(() => {
         <!-- Identidad recordada solo en este teléfono -->
         <div
           v-else-if="step === 'identity' && rememberedCustomer"
-          class="identity-card"
+          class="identity-inline"
         >
-          <strong>
-            ¡Qué bueno verte de nuevo,
-            {{ rememberedFirstName(rememberedCustomer) }}!
-          </strong>
-          <p>
-            Tus datos están guardados solo en este teléfono y navegador.
-            Confirma que eres tú para continuar sin escribirlos otra vez.
-          </p>
+          <span>Datos listos · Teléfono {{ maskedPhone(rememberedCustomer.phone) }}</span>
           <div class="identity-actions">
-            <button
-              type="button"
-              class="btn-primary"
-              @click="useRememberedCustomer"
-            >
-              Sí, soy {{ rememberedFirstName(rememberedCustomer) }}, continuar
+            <button type="button" class="btn-primary" @click="useRememberedCustomer">
+              Continuar
             </button>
-            <button
-              type="button"
-              class="btn-secondary"
-              @click="useOtherCustomerData"
-            >
-              No soy yo / Usar otros datos
+            <button type="button" class="identity-change" @click="useOtherCustomerData">
+              Cambiar
             </button>
           </div>
         </div>
@@ -774,7 +759,7 @@ onUnmounted(() => {
             </div>
             <div>
               <dt>WhatsApp</dt>
-              <dd>{{ formatPhoneDisplay(customerPhone) }}</dd>
+              <dd>{{ maskedPhone(customerPhone) }}</dd>
             </div>
           </dl>
           <div class="summary-actions">
@@ -1248,36 +1233,42 @@ onUnmounted(() => {
   color: var(--cream);
 }
 
-.identity-card {
+.identity-inline {
   display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-  padding: 1rem;
-  border: 1px solid rgba(217, 56, 41, 0.45);
-  border-radius: 16px;
-  background: linear-gradient(135deg, rgba(43, 123, 145, 0.16), rgba(22, 23, 30, 0.96));
-}
-
-.identity-card strong {
-  color: var(--text-strong);
-  font-size: 1.05rem;
-}
-
-.identity-card p {
-  margin: 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
   color: var(--text-muted);
-  line-height: 1.45;
+  font-size: 0.9rem;
 }
 
 .identity-actions {
   display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
+  align-items: center;
+  gap: 0.35rem;
 }
 
-.identity-actions button {
-  min-height: 48px;
-  width: 100%;
+.identity-actions .btn-primary {
+  min-height: 44px;
+  padding: 0.55rem 0.9rem;
+}
+
+.identity-change {
+  min-height: 44px;
+  padding: 0 0.4rem;
+  border: 0;
+  background: transparent;
+  color: var(--cream);
+  font: inherit;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 .summary-card,
