@@ -19,8 +19,23 @@ import {
   type ServiceItem,
   type TimeSlot,
 } from '../services/barberService'
+import {
+  clearRememberedCustomer,
+  loadRememberedCustomer,
+  rememberedFirstName,
+  saveRememberedCustomer,
+  type RememberedCustomer,
+} from '../lib/rememberedCustomer'
 
-type ChatStep = 'service' | 'date' | 'time' | 'phone' | 'name' | 'confirm' | 'done'
+type ChatStep =
+  | 'service'
+  | 'date'
+  | 'time'
+  | 'identity'
+  | 'phone'
+  | 'name'
+  | 'confirm'
+  | 'done'
 
 interface ChatMessage {
   id: number
@@ -42,6 +57,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   booked: [result: BookingResult]
+  'profile-forgotten': []
   close: []
 }>()
 
@@ -58,6 +74,7 @@ const selectedDate = ref<string>('')
 const selectedSlot = ref<TimeSlot | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
+const rememberedCustomer = ref<RememberedCustomer | null>(null)
 
 const daySlots = ref<TimeSlot[]>([])
 const loadingSlots = ref(false)
@@ -145,6 +162,7 @@ async function initChat() {
   selectedSlot.value = null
   customerName.value = ''
   customerPhone.value = ''
+  rememberedCustomer.value = loadRememberedCustomer()
   daySlots.value = []
   bookingResult.value = null
   step.value = 'service'
@@ -155,7 +173,9 @@ async function initChat() {
   }
 
   await pushBotMessage(
-    '¡Hola! Soy el asistente de The Barber Cats 🐱💈 Te ayudo a agendar tu cita (10:00 AM a 9:00 PM). ¿Qué servicio te gustaría?',
+    rememberedCustomer.value
+      ? `¡Qué bueno verte de nuevo, ${rememberedFirstName(rememberedCustomer.value)}! 🐱💈 Te ayudo a agendar tu próxima cita. ¿Qué servicio te gustaría?`
+      : '¡Hola! Soy el asistente de The Barber Cats 🐱💈 Te ayudo a agendar tu cita (10:00 AM a 9:00 PM). ¿Qué servicio te gustaría?',
     120
   )
 }
@@ -235,6 +255,39 @@ async function handleCustomDateChange() {
   await chooseDate(chosen)
 }
 
+async function askRememberedIdentity(slotLabel: string) {
+  if (!rememberedCustomer.value) return false
+  step.value = 'identity'
+  await pushBotMessage(
+    `Aparté provisionalmente las ${slotLabel}. ¿Continuamos con tus datos guardados en este teléfono, ${rememberedFirstName(rememberedCustomer.value)}?`
+  )
+  return true
+}
+
+async function useRememberedCustomer() {
+  if (!rememberedCustomer.value) return
+  customerName.value = rememberedCustomer.value.fullName
+  customerPhone.value = rememberedCustomer.value.phone
+  pushUserMessage(`Sí, soy ${rememberedFirstName(rememberedCustomer.value)}`)
+  step.value = 'confirm'
+  await pushBotMessage(
+    'Perfecto, no necesitas escribir tu nombre ni teléfono otra vez. Revisa el resumen y confirma tu cita:'
+  )
+}
+
+async function useOtherCustomerData() {
+  clearRememberedCustomer()
+  rememberedCustomer.value = null
+  customerName.value = ''
+  customerPhone.value = ''
+  emit('profile-forgotten')
+  pushUserMessage('No soy yo / Usar otros datos')
+  step.value = 'phone'
+  await pushBotMessage(
+    'Listo, borré los datos guardados en este teléfono. Escribe el número de WhatsApp / teléfono (10 dígitos) para esta cita:'
+  )
+}
+
 async function chooseSlot(slot: TimeSlot) {
   if (!slot.available) return
   selectedSlot.value = slot
@@ -246,9 +299,11 @@ async function chooseSlot(slot: TimeSlot) {
     return
   }
 
+  if (await askRememberedIdentity(slot.label)) return
+
   step.value = 'phone'
   await pushBotMessage(
-    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para ubicarte y sumar tus sellos:`
+    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para registrar tu cita y sumar tus sellos:`
   )
 }
 
@@ -409,6 +464,7 @@ async function handleSendText() {
     const slot = daySlots.value.find((s) => s.value === parsedTime)
     if (slot?.available) {
       selectedSlot.value = slot
+      if (await askRememberedIdentity(slot.label)) return
       step.value = 'phone'
       await pushBotMessage(
         `¡Genial! ${selectedService.value.name} el ${formatDateLong(selectedDate.value)} a las ${slot.label} está libre. Escribe tu número de WhatsApp (10 dígitos):`
@@ -456,6 +512,10 @@ async function confirmBookingFromBot() {
       marketingOptIn: false,
     })
     bookingResult.value = result
+    rememberedCustomer.value = saveRememberedCustomer({
+      fullName: result.customer.full_name,
+      phone: result.customer.phone,
+    })
     step.value = 'done'
     emit('booked', result)
     const welcomeText = result.isReturningCustomer
@@ -661,6 +721,37 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <!-- Identidad recordada solo en este teléfono -->
+        <div
+          v-else-if="step === 'identity' && rememberedCustomer"
+          class="identity-card"
+        >
+          <strong>
+            ¡Qué bueno verte de nuevo,
+            {{ rememberedFirstName(rememberedCustomer) }}!
+          </strong>
+          <p>
+            Tus datos están guardados solo en este teléfono y navegador.
+            Confirma que eres tú para continuar sin escribirlos otra vez.
+          </p>
+          <div class="identity-actions">
+            <button
+              type="button"
+              class="btn-primary"
+              @click="useRememberedCustomer"
+            >
+              Sí, soy {{ rememberedFirstName(rememberedCustomer) }}, continuar
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              @click="useOtherCustomerData"
+            >
+              No soy yo / Usar otros datos
+            </button>
+          </div>
+        </div>
+
         <!-- Paso 6: Confirmación -->
         <div v-else-if="step === 'confirm'" class="summary-card">
           <h3>Resumen de tu cita</h3>
@@ -710,8 +801,8 @@ onUnmounted(() => {
         <div v-else-if="step === 'done' && bookingResult" class="done-card">
           <div class="done-badge">✓ Cita agendada y horario bloqueado</div>
           <p>
-            Tu cita está confirmada. Solo tú con tu número o administración puede
-            cancelarla.
+            Tu cita está confirmada. Para cancelar o cambiarla, contacta a la
+            barbería o usa tu enlace privado de fidelidad.
           </p>
           <p>El aviso al administrador se envía automáticamente cuando WhatsApp está configurado.</p>
           <div class="summary-actions">
@@ -731,18 +822,20 @@ onUnmounted(() => {
         v-model="userInput"
         type="text"
         :placeholder="
-          step === 'phone'
-            ? 'Escribe tu teléfono (10 dígitos)...'
-            : step === 'name'
-              ? 'Escribe tu nombre completo...'
-              : 'Ej: Corte mañana a las 4 pm...'
+          step === 'identity'
+            ? 'Elige una opción para continuar...'
+            : step === 'phone'
+              ? 'Escribe tu teléfono (10 dígitos)...'
+              : step === 'name'
+                ? 'Escribe tu nombre completo...'
+                : 'Ej: Corte mañana a las 4 pm...'
         "
-        :disabled="submitting || step === 'confirm' || step === 'done'"
+        :disabled="submitting || step === 'identity' || step === 'confirm' || step === 'done'"
       />
       <button
         type="submit"
         class="send-btn"
-        :disabled="!userInput.trim() || submitting || step === 'confirm' || step === 'done'"
+        :disabled="!userInput.trim() || submitting || step === 'identity' || step === 'confirm' || step === 'done'"
       >
         Enviar
       </button>
@@ -1153,6 +1246,38 @@ onUnmounted(() => {
 
 .link-change:hover {
   color: var(--cream);
+}
+
+.identity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 1rem;
+  border: 1px solid rgba(217, 56, 41, 0.45);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(43, 123, 145, 0.16), rgba(22, 23, 30, 0.96));
+}
+
+.identity-card strong {
+  color: var(--text-strong);
+  font-size: 1.05rem;
+}
+
+.identity-card p {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.identity-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.identity-actions button {
+  min-height: 48px;
+  width: 100%;
 }
 
 .summary-card,

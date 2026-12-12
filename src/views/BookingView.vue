@@ -3,6 +3,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BookingChatbot from '../components/BookingChatbot.vue'
 import {
+  clearRememberedCustomer,
+  loadRememberedCustomer,
+  rememberedFirstName,
+  saveRememberedCustomer,
+  type RememberedCustomer,
+} from '../lib/rememberedCustomer'
+import {
   createBooking,
   formatTimeFromIso,
   fetchActivePromotions,
@@ -15,6 +22,7 @@ import {
   isDateThursday,
   isThursdayService,
   isValidPhone,
+  normalizePhone,
   SHOP_ADDRESS,
   subscribeToAppointmentsChanges,
   type BookingResult,
@@ -44,6 +52,7 @@ const selectedTimeValue = ref<string>('')
 
 const fullName = ref('')
 const phone = ref('')
+const rememberedCustomer = ref<RememberedCustomer | null>(null)
 const marketingOptIn = ref(false)
 
 const activePromos = ref<PromotionItem[]>([])
@@ -125,6 +134,13 @@ const effectivePrice = computed(() => {
   return selectedService.value?.price ?? 0
 })
 
+const rememberedMatchesForm = computed(
+  () =>
+    rememberedCustomer.value !== null &&
+    fullName.value.trim() === rememberedCustomer.value.fullName &&
+    normalizePhone(phone.value) === rememberedCustomer.value.phone
+)
+
 const canSubmit = computed(() => {
   const thursdayOk =
     !isPromoThursdaySelected.value || selectedDateIsThursday.value
@@ -203,6 +219,21 @@ function applyCustomDate() {
   confirmedBooking.value = null
 }
 
+function applyRememberedCustomer() {
+  const profile = loadRememberedCustomer()
+  rememberedCustomer.value = profile
+  if (!profile) return
+  fullName.value = profile.fullName
+  phone.value = profile.phone
+}
+
+function forgetRememberedCustomer() {
+  clearRememberedCustomer()
+  rememberedCustomer.value = null
+  fullName.value = ''
+  phone.value = ''
+}
+
 async function handleSubmitBooking() {
   if (!selectedService.value || !selectedSlotObj.value) return
   submitError.value = ''
@@ -222,6 +253,10 @@ async function handleSubmitBooking() {
           : null,
     })
     confirmedBooking.value = result
+    rememberedCustomer.value = saveRememberedCustomer({
+      fullName: result.customer.full_name,
+      phone: result.customer.phone,
+    })
     selectedTimeValue.value = ''
     await loadDayAvailability(selectedDate.value)
   } catch (err) {
@@ -233,8 +268,17 @@ async function handleSubmitBooking() {
   }
 }
 
-function handleBotBooked() {
+function handleBotBooked(result: BookingResult) {
+  rememberedCustomer.value = loadRememberedCustomer()
+  fullName.value = result.customer.full_name
+  phone.value = result.customer.phone
   void loadDayAvailability(selectedDate.value)
+}
+
+function handleBotProfileForgotten() {
+  rememberedCustomer.value = null
+  fullName.value = ''
+  phone.value = ''
 }
 
 function resetForNewBooking() {
@@ -275,6 +319,7 @@ watch(
 )
 
 onMounted(async () => {
+  applyRememberedCustomer()
   const [loadedServices, promoRes] = await Promise.all([
     fetchServices(),
     fetchActivePromotions(),
@@ -330,6 +375,35 @@ onUnmounted(() => {
       </div>
     </header>
 
+    <section
+      v-if="rememberedCustomer && activeMode === 'visual' && !confirmedBooking"
+      class="returning-banner"
+      aria-live="polite"
+    >
+      <div class="returning-copy">
+        <span class="returning-kicker">CLIENTE DE LA CASA 🐱💈</span>
+        <h2 v-if="rememberedMatchesForm">
+          ¡Qué bueno verte de nuevo, {{ rememberedFirstName(rememberedCustomer) }}!
+        </h2>
+        <h2 v-else>Estás usando datos distintos a los guardados</h2>
+        <p v-if="rememberedMatchesForm">
+          Ya dejamos tu nombre y teléfono listos. Solo elige servicio, fecha y hora.
+        </p>
+        <p v-else>
+          Puedes continuar con los datos que escribiste o borrar el perfil guardado
+          en este teléfono.
+        </p>
+        <small>Solo se recuerda en este teléfono y navegador, por 180 días.</small>
+      </div>
+      <button
+        type="button"
+        class="returning-forget"
+        @click="forgetRememberedCustomer"
+      >
+        No soy yo / Usar otros datos
+      </button>
+    </section>
+
     <!-- Selector dinámico de modalidad -->
     <div class="mode-switcher" role="tablist" aria-label="Modo de reservación">
       <button
@@ -360,6 +434,7 @@ onUnmounted(() => {
         :services="services"
         :embedded="true"
         @booked="handleBotBooked"
+        @profile-forgotten="handleBotProfileForgotten"
       />
       <aside class="chatbot-tips">
         <h3>¿Cómo funciona el Chatbot?</h3>
@@ -373,8 +448,9 @@ onUnmounted(() => {
             Estudiantes, el bot solo habilita los días jueves.
           </li>
           <li>
-            <strong>3. Reconocimiento automático:</strong> Al escribir tu número,
-            te saludamos por tu nombre y sumamos a tu tarjeta de 10 sellos.
+            <strong>3. Reconocimiento en este teléfono:</strong> Si ya agendaste
+            desde este navegador, te saludamos por tu nombre sin pedirte otra vez
+            tus datos.
           </li>
         </ul>
       </aside>
@@ -595,7 +671,7 @@ onUnmounted(() => {
                 <span class="step-num">4</span>
                 <div>
                   <h2>Tus datos y confirmación</h2>
-                  <p>Si ya nos visitaste, te reconocemos por tu número</p>
+                  <p>Si ya agendaste en este teléfono, tus datos quedan listos</p>
                 </div>
               </div>
 
@@ -658,8 +734,8 @@ onUnmounted(() => {
               </button>
 
               <p class="privacy-note">
-                El horario se bloquea al confirmar. Puedes cancelar tu cita en el
-                apartado <strong>Tarjeta de Fidelidad</strong> con tu número.
+                El horario se bloquea al confirmar. Para cancelar o cambiar tu
+                cita, contacta a la barbería o usa tu enlace privado de fidelidad.
               </p>
             </form>
           </aside>
@@ -794,6 +870,68 @@ onUnmounted(() => {
 .info-chip strong {
   font-size: 0.9rem;
   color: var(--cream);
+}
+
+.returning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid rgba(217, 56, 41, 0.45);
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(217, 56, 41, 0.18), transparent 38%),
+    linear-gradient(135deg, rgba(43, 123, 145, 0.16), rgba(22, 23, 30, 0.96));
+}
+
+.returning-copy h2 {
+  margin: 0.2rem 0 0.3rem;
+  color: var(--text-strong);
+  font-size: clamp(1.15rem, 4vw, 1.45rem);
+}
+
+.returning-copy p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.returning-copy small {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.returning-kicker {
+  color: var(--cream);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.returning-forget {
+  min-height: 44px;
+  flex: 0 0 auto;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-strong);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .returning-banner {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .returning-forget {
+    width: 100%;
+  }
 }
 
 .mode-switcher {
