@@ -6,7 +6,6 @@ import {
   fetchAppointmentsByDate,
   fetchServices,
   formatDateLong,
-  formatPhoneDisplay,
   generateDaySlots,
   getAvailableDates,
   isDateThursday,
@@ -19,8 +18,22 @@ import {
   type ServiceItem,
   type TimeSlot,
 } from '../services/barberService'
+import {
+  loadRememberedCustomer,
+  maskedPhone,
+  matchesRememberedPhone,
+  saveRememberedCustomer,
+  type RememberedCustomer,
+} from '../lib/rememberedCustomer'
 
-type ChatStep = 'service' | 'date' | 'time' | 'phone' | 'name' | 'confirm' | 'done'
+type ChatStep =
+  | 'service'
+  | 'date'
+  | 'time'
+  | 'phone'
+  | 'name'
+  | 'confirm'
+  | 'done'
 
 interface ChatMessage {
   id: number
@@ -58,6 +71,7 @@ const selectedDate = ref<string>('')
 const selectedSlot = ref<TimeSlot | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
+const rememberedCustomer = ref<RememberedCustomer | null>(null)
 
 const daySlots = ref<TimeSlot[]>([])
 const loadingSlots = ref(false)
@@ -145,6 +159,7 @@ async function initChat() {
   selectedSlot.value = null
   customerName.value = ''
   customerPhone.value = ''
+  rememberedCustomer.value = await loadRememberedCustomer()
   daySlots.value = []
   bookingResult.value = null
   step.value = 'service'
@@ -248,7 +263,7 @@ async function chooseSlot(slot: TimeSlot) {
 
   step.value = 'phone'
   await pushBotMessage(
-    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para ubicarte y sumar tus sellos:`
+    `Apartado provisionalmente a las ${slot.label}. Escribe tu número de WhatsApp / teléfono (10 dígitos) para registrar tu cita y sumar tus sellos:`
   )
 }
 
@@ -321,7 +336,7 @@ async function handleSendText() {
   userInput.value = ''
 
   if (step.value === 'phone') {
-    pushUserMessage(raw)
+    pushUserMessage(isValidPhone(raw) ? maskedPhone(raw) : raw)
     if (!isValidPhone(raw)) {
       await pushBotMessage(
         'Ese número parece incompleto. Escribe al menos 10 dígitos (ej. 5512345678).'
@@ -329,9 +344,19 @@ async function handleSendText() {
       return
     }
     customerPhone.value = normalizePhone(raw)
+    if (
+      await matchesRememberedPhone(rememberedCustomer.value, customerPhone.value)
+    ) {
+      customerName.value = rememberedCustomer.value?.fullName ?? ''
+      step.value = 'confirm'
+      await pushBotMessage(
+        'Perfecto, ya te reconocimos en este teléfono. Solo confirma tu cita:'
+      )
+      return
+    }
     step.value = 'name'
     await pushBotMessage(
-      '¡Bienvenido a The Barber Cats! Es un gusto atenderte. ¿Cuál es tu nombre completo para registrarte?'
+      'Gracias. ¿Cuál es tu nombre completo para registrar tu cita?'
     )
     return
   }
@@ -456,6 +481,10 @@ async function confirmBookingFromBot() {
       marketingOptIn: false,
     })
     bookingResult.value = result
+    rememberedCustomer.value = await saveRememberedCustomer({
+      fullName: result.customer.full_name,
+      phone: result.customer.phone,
+    })
     step.value = 'done'
     emit('booked', result)
     const welcomeText = result.isReturningCustomer
@@ -683,7 +712,7 @@ onUnmounted(() => {
             </div>
             <div>
               <dt>WhatsApp</dt>
-              <dd>{{ formatPhoneDisplay(customerPhone) }}</dd>
+              <dd>{{ maskedPhone(customerPhone) }}</dd>
             </div>
           </dl>
           <div class="summary-actions">
@@ -710,8 +739,8 @@ onUnmounted(() => {
         <div v-else-if="step === 'done' && bookingResult" class="done-card">
           <div class="done-badge">✓ Cita agendada y horario bloqueado</div>
           <p>
-            Tu cita está confirmada. Solo tú con tu número o administración puede
-            cancelarla.
+            Tu cita está confirmada. Para cancelar o cambiarla, contacta a la
+            barbería o usa tu enlace privado de fidelidad.
           </p>
           <p>El aviso al administrador se envía automáticamente cuando WhatsApp está configurado.</p>
           <div class="summary-actions">
@@ -732,10 +761,10 @@ onUnmounted(() => {
         type="text"
         :placeholder="
           step === 'phone'
-            ? 'Escribe tu teléfono (10 dígitos)...'
-            : step === 'name'
-              ? 'Escribe tu nombre completo...'
-              : 'Ej: Corte mañana a las 4 pm...'
+              ? 'Escribe tu teléfono (10 dígitos)...'
+              : step === 'name'
+                ? 'Escribe tu nombre completo...'
+                : 'Ej: Corte mañana a las 4 pm...'
         "
         :disabled="submitting || step === 'confirm' || step === 'done'"
       />
@@ -1154,6 +1183,7 @@ onUnmounted(() => {
 .link-change:hover {
   color: var(--cream);
 }
+
 
 .summary-card,
 .done-card {

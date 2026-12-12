@@ -3,18 +3,26 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BookingChatbot from '../components/BookingChatbot.vue'
 import {
+  clearRememberedCustomer,
+  loadRememberedCustomer,
+  maskedPhone,
+  matchesRememberedPhone,
+  saveRememberedCustomer,
+  type RememberedCustomer,
+} from '../lib/rememberedCustomer'
+import {
   createBooking,
   formatTimeFromIso,
   fetchActivePromotions,
   fetchAppointmentsByDate,
   fetchServices,
   formatDateLong,
-  formatPhoneDisplay,
   generateDaySlots,
   getAvailableDates,
   isDateThursday,
   isThursdayService,
   isValidPhone,
+  normalizePhone,
   SHOP_ADDRESS,
   subscribeToAppointmentsChanges,
   type BookingResult,
@@ -44,6 +52,10 @@ const selectedTimeValue = ref<string>('')
 
 const fullName = ref('')
 const phone = ref('')
+const rememberedCustomer = ref<RememberedCustomer | null>(null)
+const recognizedByPhone = ref(false)
+const nameAutofilled = ref(false)
+let recognitionRequest = 0
 const marketingOptIn = ref(false)
 
 const activePromos = ref<PromotionItem[]>([])
@@ -203,6 +215,45 @@ function applyCustomDate() {
   confirmedBooking.value = null
 }
 
+async function loadRememberedProfileSilently() {
+  rememberedCustomer.value = await loadRememberedCustomer()
+}
+
+async function checkPhoneRecognition() {
+  const request = ++recognitionRequest
+  const currentPhone = normalizePhone(phone.value)
+  if (!rememberedCustomer.value || !isValidPhone(currentPhone)) {
+    if (recognizedByPhone.value && nameAutofilled.value) fullName.value = ''
+    recognizedByPhone.value = false
+    nameAutofilled.value = false
+    return
+  }
+  const matches = await matchesRememberedPhone(
+    rememberedCustomer.value,
+    currentPhone
+  )
+  if (request !== recognitionRequest) return
+  if (matches) {
+    if (!fullName.value.trim() || nameAutofilled.value) {
+      fullName.value = rememberedCustomer.value.fullName
+      nameAutofilled.value = true
+    }
+    recognizedByPhone.value = true
+  } else {
+    if (recognizedByPhone.value && nameAutofilled.value) fullName.value = ''
+    recognizedByPhone.value = false
+    nameAutofilled.value = false
+  }
+}
+
+function forgetRememberedCustomer() {
+  clearRememberedCustomer()
+  rememberedCustomer.value = null
+  if (nameAutofilled.value) fullName.value = ''
+  recognizedByPhone.value = false
+  nameAutofilled.value = false
+}
+
 async function handleSubmitBooking() {
   if (!selectedService.value || !selectedSlotObj.value) return
   submitError.value = ''
@@ -222,6 +273,10 @@ async function handleSubmitBooking() {
           : null,
     })
     confirmedBooking.value = result
+    rememberedCustomer.value = await saveRememberedCustomer({
+      fullName: result.customer.full_name,
+      phone: result.customer.phone,
+    })
     selectedTimeValue.value = ''
     await loadDayAvailability(selectedDate.value)
   } catch (err) {
@@ -233,7 +288,12 @@ async function handleSubmitBooking() {
   }
 }
 
-function handleBotBooked() {
+async function handleBotBooked(_result: BookingResult) {
+  rememberedCustomer.value = await loadRememberedCustomer()
+  recognizedByPhone.value = false
+  nameAutofilled.value = false
+  fullName.value = ''
+  phone.value = ''
   void loadDayAvailability(selectedDate.value)
 }
 
@@ -241,6 +301,10 @@ function resetForNewBooking() {
   confirmedBooking.value = null
   submitError.value = ''
   selectedTimeValue.value = ''
+  recognizedByPhone.value = false
+  nameAutofilled.value = false
+  fullName.value = ''
+  phone.value = ''
 }
 
 function goToLoyalty() {
@@ -249,6 +313,20 @@ function goToLoyalty() {
 
 watch(selectedDate, (newDate) => {
   void loadDayAvailability(newDate)
+})
+
+watch(phone, () => {
+  void checkPhoneRecognition()
+})
+
+watch(fullName, (value) => {
+  if (
+    nameAutofilled.value &&
+    rememberedCustomer.value &&
+    value.trim() !== rememberedCustomer.value.fullName
+  ) {
+    nameAutofilled.value = false
+  }
 })
 
 function applyPromoFromQuery() {
@@ -275,6 +353,7 @@ watch(
 )
 
 onMounted(async () => {
+  void loadRememberedProfileSilently()
   const [loadedServices, promoRes] = await Promise.all([
     fetchServices(),
     fetchActivePromotions(),
@@ -300,7 +379,9 @@ onUnmounted(() => {
 <template>
   <section class="booking-page">
     <!-- Hero con identidad oficial The Barber Cats -->
-    <header class="hero-banner">
+    <header
+      class="hero-banner"
+    >
       <div class="hero-left">
         <img
           src="/barber-cats-logo.png"
@@ -329,6 +410,7 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
+
 
     <!-- Selector dinámico de modalidad -->
     <div class="mode-switcher" role="tablist" aria-label="Modo de reservación">
@@ -373,8 +455,8 @@ onUnmounted(() => {
             Estudiantes, el bot solo habilita los días jueves.
           </li>
           <li>
-            <strong>3. Reconocimiento automático:</strong> Al escribir tu número,
-            te saludamos por tu nombre y sumamos a tu tarjeta de 10 sellos.
+            <strong>3. Reconocimiento en este teléfono:</strong> Al ingresar tu teléfono, si ya agendaste
+            desde este navegador, completamos tu nombre para agendar más rápido.
           </li>
         </ul>
       </aside>
@@ -414,7 +496,7 @@ onUnmounted(() => {
             </div>
             <div>
               <dt>Teléfono</dt>
-              <dd>{{ formatPhoneDisplay(confirmedBooking.customer.phone) }}</dd>
+              <dd>{{ maskedPhone(confirmedBooking.customer.phone) }}</dd>
             </div>
           </dl>
 
@@ -595,7 +677,7 @@ onUnmounted(() => {
                 <span class="step-num">4</span>
                 <div>
                   <h2>Tus datos y confirmación</h2>
-                  <p>Si ya nos visitaste, te reconocemos por tu número</p>
+                  <p>Completa tus datos para apartar</p>
                 </div>
               </div>
 
@@ -622,25 +704,45 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <label class="field">
-                <span>WhatsApp / Teléfono (10 dígitos)</span>
-                <input
-                  v-model="phone"
-                  type="tel"
-                  placeholder="Ej. 5512345678"
-                  required
-                />
-              </label>
+                <label class="field">
+                  <span>WhatsApp / Teléfono (10 dígitos)</span>
+                  <input
+                    v-model="phone"
+                    type="tel"
+                    autocomplete="tel"
+                    placeholder="Ej. 5512345678"
+                    required
+                  />
+                </label>
 
-              <label class="field">
-                <span>Nombre completo</span>
-                <input
-                  v-model="fullName"
-                  type="text"
-                  placeholder="Ej. Carlos Mendoza"
-                  required
-                />
-              </label>
+                <label class="field">
+                  <span>Nombre completo</span>
+                  <input
+                    v-model="fullName"
+                    type="text"
+                    autocomplete="name"
+                    placeholder="Ej. Carlos Mendoza"
+                    required
+                  />
+                </label>
+
+                <p
+                  v-if="recognizedByPhone"
+                  class="recognition-note"
+                  aria-live="polite"
+                >
+                  ✓ Qué bueno verte de nuevo. Ya completamos tu nombre.
+                  <button
+                    type="button"
+                    class="identity-forget"
+                    @click="forgetRememberedCustomer"
+                  >
+                    Olvidar mis datos
+                  </button>
+                </p>
+                <p class="identity-note">
+                  Solo recordamos tus datos en este teléfono para agendar más rápido.
+                </p>
 
               <label class="checkbox-field">
                 <input v-model="marketingOptIn" type="checkbox" />
@@ -658,8 +760,8 @@ onUnmounted(() => {
               </button>
 
               <p class="privacy-note">
-                El horario se bloquea al confirmar. Puedes cancelar tu cita en el
-                apartado <strong>Tarjeta de Fidelidad</strong> con tu número.
+                El horario se bloquea al confirmar. Para cancelar o cambiar tu
+                cita, contacta a la barbería o usa tu enlace privado de fidelidad.
               </p>
             </form>
           </aside>
@@ -794,6 +896,36 @@ onUnmounted(() => {
 .info-chip strong {
   font-size: 0.9rem;
   color: var(--cream);
+}
+
+.recognition-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  margin: 0;
+  color: var(--success);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.identity-forget {
+  min-height: 44px;
+  padding: 0 0.35rem;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.88rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.identity-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.82rem;
 }
 
 .mode-switcher {
@@ -1525,6 +1657,13 @@ onUnmounted(() => {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.55rem;
   }
+
+  
+  
+  
+  
+  
+  
 
   .info-chip {
     padding: 0.6rem 0.7rem;
