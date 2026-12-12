@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import BookingChatbot from '../components/BookingChatbot.vue'
 import {
   clearRememberedCustomer,
+  firstNameOf,
   loadRememberedCustomer,
   maskedPhone,
   matchesRememberedPhone,
@@ -54,6 +55,9 @@ const fullName = ref('')
 const phone = ref('')
 const rememberedCustomer = ref<RememberedCustomer | null>(null)
 const recognizedByPhone = ref(false)
+const recognizedFirstName = computed(() =>
+  rememberedCustomer.value ? firstNameOf(rememberedCustomer.value.fullName) : ''
+)
 const nameAutofilled = ref(false)
 let recognitionRequest = 0
 const marketingOptIn = ref(false)
@@ -234,10 +238,11 @@ async function checkPhoneRecognition() {
   )
   if (request !== recognitionRequest) return
   if (matches) {
-    if (!fullName.value.trim() || nameAutofilled.value) {
-      fullName.value = rememberedCustomer.value.fullName
-      nameAutofilled.value = true
-    }
+    // El número reconocido manda: el nombre guardado reemplaza cualquier
+    // otro nombre tecleado y queda bloqueado hasta cambiar de número u
+    // olvidar los datos. Así no se agenda ese teléfono con otro nombre.
+    fullName.value = rememberedCustomer.value.fullName
+    nameAutofilled.value = true
     recognizedByPhone.value = true
   } else {
     if (recognizedByPhone.value && nameAutofilled.value) fullName.value = ''
@@ -256,6 +261,9 @@ function forgetRememberedCustomer() {
 
 async function handleSubmitBooking() {
   if (!selectedService.value || !selectedSlotObj.value) return
+  if (recognizedByPhone.value && rememberedCustomer.value) {
+    fullName.value = rememberedCustomer.value.fullName
+  }
   submitError.value = ''
   submitting.value = true
   try {
@@ -722,24 +730,42 @@ onUnmounted(() => {
                     type="text"
                     autocomplete="name"
                     placeholder="Ej. Carlos Mendoza"
+                    :readonly="recognizedByPhone"
+                    :class="{ 'name-locked': recognizedByPhone }"
+                    :aria-describedby="
+                      recognizedByPhone ? 'welcome-back-note' : undefined
+                    "
                     required
                   />
                 </label>
 
-                <p
+                <div
                   v-if="recognizedByPhone"
-                  class="recognition-note"
+                  id="welcome-back-note"
+                  class="welcome-back"
+                  role="status"
                   aria-live="polite"
                 >
-                  ✓ Qué bueno verte de nuevo. Ya completamos tu nombre.
-                  <button
-                    type="button"
-                    class="identity-forget"
-                    @click="forgetRememberedCustomer"
-                  >
-                    Olvidar mis datos
-                  </button>
-                </p>
+                  <span class="welcome-seal" aria-hidden="true">✦</span>
+                  <div class="welcome-copy">
+                    <strong>
+                      ¡Qué bueno verte de nuevo<template
+                        v-if="recognizedFirstName"
+                        >, {{ recognizedFirstName }}</template
+                      >!
+                    </strong>
+                    <span>
+                      Tu nombre ya está listo. Solo confirma tu cita.
+                    </span>
+                    <button
+                      type="button"
+                      class="identity-forget"
+                      @click="forgetRememberedCustomer"
+                    >
+                      No soy yo / Olvidar mis datos
+                    </button>
+                  </div>
+                </div>
                 <p class="identity-note">
                   Solo recordamos tus datos en este teléfono para agendar más rápido.
                 </p>
@@ -898,15 +924,76 @@ onUnmounted(() => {
   color: var(--cream);
 }
 
-.recognition-note {
+.welcome-back {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0 0.5rem;
-  margin: 0;
-  color: var(--success);
-  font-size: 0.9rem;
-  font-weight: 700;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-radius: 16px;
+  border: 1px solid rgba(212, 175, 55, 0.55);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(212, 175, 55, 0.22), transparent 55%),
+    linear-gradient(135deg, rgba(212, 175, 55, 0.14), rgba(255, 255, 255, 0.03));
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  animation: welcome-in 0.45s ease-out both;
+}
+
+@keyframes welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-back {
+    animation: none;
+  }
+}
+
+.welcome-seal {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(212, 175, 55, 0.8);
+  background: radial-gradient(circle at 35% 30%, #f3d98b, #b8860b);
+  color: #241a02;
+  font-size: 1.05rem;
+  box-shadow: 0 4px 12px rgba(212, 175, 55, 0.35);
+}
+
+.welcome-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.welcome-copy strong {
+  color: var(--cream);
+  font-size: 1rem;
+  line-height: 1.25;
+}
+
+.welcome-copy > span {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  line-height: 1.35;
+}
+
+.field input.name-locked {
+  border-color: rgba(212, 175, 55, 0.65);
+  background: rgba(212, 175, 55, 0.07);
+  color: var(--cream);
+  cursor: not-allowed;
 }
 
 .identity-forget {
@@ -1371,11 +1458,6 @@ onUnmounted(() => {
 .field input:focus {
   outline: none;
   border-color: var(--cream);
-}
-
-.recognition-note {
-  font-size: 0.8rem;
-  color: var(--cream);
 }
 
 .recognition-box {

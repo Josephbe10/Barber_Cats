@@ -19,10 +19,25 @@ function sanitizeName(raw: unknown): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, 80)
 }
 
-function sanitizePhone(raw: unknown): string {
+/**
+ * Teléfono canónico mexicano de 10 dígitos: acepta espacios, guiones y
+ * prefijos +52 / 521. Sin esto, el mismo número con y sin lada internacional
+ * se trataba como dos identidades distintas (formulario vs. chatbot).
+ */
+export function canonicalPhone(raw: unknown): string {
   if (typeof raw !== 'string') return ''
   const digits = raw.replace(/\D/g, '')
-  return digits.length >= 10 && digits.length <= 15 ? digits : ''
+  if (digits.length === 13 && digits.startsWith('521')) return digits.slice(3)
+  if (digits.length === 12 && digits.startsWith('52')) return digits.slice(2)
+  return digits.length === 10 ? digits : ''
+}
+
+function sanitizePhone(raw: unknown): string {
+  return canonicalPhone(raw)
+}
+
+export function firstNameOf(fullName: string): string {
+  return sanitizeName(fullName).split(' ')[0] ?? ''
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -167,8 +182,16 @@ export async function matchesRememberedPhone(
   if (!profile || !window.crypto?.subtle) return false
   const phone = sanitizePhone(rawPhone)
   if (!phone || phone.slice(-4) !== profile.phoneLast4) return false
+  // Perfiles guardados antes de canonizar pudieron hashear la variante con
+  // prefijo 52/521; se aceptan esas huellas para no perder el reconocimiento.
+  const candidates = [phone, `52${phone}`, `521${phone}`]
   try {
-    return (await hashPhone(phone, profile.phoneSalt)) === profile.phoneHash
+    for (const candidate of candidates) {
+      if ((await hashPhone(candidate, profile.phoneSalt)) === profile.phoneHash) {
+        return true
+      }
+    }
+    return false
   } catch {
     return false
   }

@@ -19,6 +19,8 @@ import {
   type TimeSlot,
 } from '../services/barberService'
 import {
+  clearRememberedCustomer,
+  firstNameOf,
   loadRememberedCustomer,
   maskedPhone,
   matchesRememberedPhone,
@@ -72,6 +74,7 @@ const selectedSlot = ref<TimeSlot | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
 const rememberedCustomer = ref<RememberedCustomer | null>(null)
+const recognizedByPhone = ref(false)
 
 const daySlots = ref<TimeSlot[]>([])
 const loadingSlots = ref(false)
@@ -159,6 +162,7 @@ async function initChat() {
   selectedSlot.value = null
   customerName.value = ''
   customerPhone.value = ''
+  recognizedByPhone.value = false
   rememberedCustomer.value = await loadRememberedCustomer()
   daySlots.value = []
   bookingResult.value = null
@@ -172,6 +176,17 @@ async function initChat() {
   await pushBotMessage(
     '¡Hola! Soy el asistente de The Barber Cats 🐱💈 Te ayudo a agendar tu cita (10:00 AM a 9:00 PM). ¿Qué servicio te gustaría?',
     120
+  )
+}
+
+async function forgetIdentityInChat() {
+  clearRememberedCustomer()
+  rememberedCustomer.value = null
+  recognizedByPhone.value = false
+  customerName.value = ''
+  step.value = 'name'
+  await pushBotMessage(
+    'Sin problema, borré los datos recordados de este teléfono. ¿Cuál es tu nombre completo para registrar tu cita?'
   )
 }
 
@@ -344,16 +359,23 @@ async function handleSendText() {
       return
     }
     customerPhone.value = normalizePhone(raw)
+    // Recarga fresca: el perfil pudo guardarse después de abrir el chat
+    // (p. ej. reservando antes en el formulario de esta misma página).
+    rememberedCustomer.value =
+      (await loadRememberedCustomer()) ?? rememberedCustomer.value
     if (
       await matchesRememberedPhone(rememberedCustomer.value, customerPhone.value)
     ) {
       customerName.value = rememberedCustomer.value?.fullName ?? ''
+      recognizedByPhone.value = true
       step.value = 'confirm'
+      const first = firstNameOf(customerName.value)
       await pushBotMessage(
-        'Perfecto, ya te reconocimos en este teléfono. Solo confirma tu cita:'
+        `✦ ¡Qué bueno verte de nuevo${first ? `, ${first}` : ''}! Tu nombre ya está listo; solo confirma tu cita:`
       )
       return
     }
+    recognizedByPhone.value = false
     step.value = 'name'
     await pushBotMessage(
       'Gracias. ¿Cuál es tu nombre completo para registrar tu cita?'
@@ -731,6 +753,15 @@ onUnmounted(() => {
               @click="initChat"
             >
               Cambiar datos
+            </button>
+            <button
+              v-if="recognizedByPhone"
+              type="button"
+              class="btn-secondary"
+              :disabled="submitting"
+              @click="forgetIdentityInChat"
+            >
+              No soy yo
             </button>
           </div>
         </div>

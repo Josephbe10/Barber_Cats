@@ -71,6 +71,7 @@ onMounted(async () => {
       v-if="card"
       :customer-name="card.fullName"
       :visits-count="card.visitsCount"
+      :completed-cards="card.completedCardsCount"
       :facial-available="card.facialRewardAvailable"
       :free-cut-available="card.freeCutRewardAvailable"
     />

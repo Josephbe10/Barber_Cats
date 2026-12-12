@@ -7,6 +7,7 @@ const props = withDefaults(
     customerName?: string
     customerPhone?: string
     visitsCount: number
+    completedCards?: number | null
     facialAvailable?: boolean
     freeCutAvailable?: boolean
     isEmptyState?: boolean
@@ -16,6 +17,7 @@ const props = withDefaults(
     customerPhone: '',
     facialAvailable: false,
     freeCutAvailable: false,
+    completedCards: null,
     isEmptyState: false,
   }
 )
@@ -33,7 +35,9 @@ const nextRewardText = computed(() => {
   if (props.freeCutAvailable) return '¡Tienes 1 Corte Gratis listo para canjear!'
   if (props.facialAvailable) return '¡Tienes 1 Facial Gratis listo para canjear!'
   if (props.visitsCount === 0) {
-    return 'Agenda y completa tu primera visita para ganar tu primer sello'
+    return (props.completedCards ?? 0) > 0
+      ? 'Tu tarjeta anterior se completó: esta es tu nueva tarjeta, ¡a por el primer sello!'
+      : 'Agenda y completa tu primera visita para ganar tu primer sello'
   }
   if (props.visitsCount < 5) {
     const left = 5 - props.visitsCount
@@ -72,6 +76,15 @@ const nextRewardText = computed(() => {
           <span>/ {{ totalStamps }} sellos</span>
         </div>
       </header>
+
+      <div v-if="!isEmptyState" class="cycle-row">
+        <span class="cycle-chip">
+          Tarjeta actual: <strong>{{ visitsCount }}/{{ totalStamps }}</strong>
+        </span>
+        <span v-if="completedCards !== null" class="cycle-chip gold">
+          ★ Tarjetas completadas: <strong>{{ completedCards }}</strong>
+        </span>
+      </div>
 
       <div class="progress-wrap">
         <div class="progress-track">
@@ -216,6 +229,32 @@ const nextRewardText = computed(() => {
 .stamps-counter span {
   font-size: 0.82rem;
   color: var(--text-muted);
+}
+
+.cycle-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+}
+
+.cycle-chip {
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.cycle-chip strong {
+  color: var(--cream);
+}
+
+.cycle-chip.gold {
+  border-color: rgba(212, 175, 55, 0.65);
+  background: rgba(212, 175, 55, 0.12);
+  color: #f3d98b;
 }
 
 .progress-wrap {
