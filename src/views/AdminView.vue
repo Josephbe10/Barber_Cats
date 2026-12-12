@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import QRCode from 'qrcode'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
@@ -52,7 +52,40 @@ const password = ref('')
 const authError = ref('')
 const signingIn = ref(false)
 
-const activeTab = ref<'dashboard' | 'appointments' | 'promos' | 'customers' | 'events'>('dashboard')
+type AdminSection = 'dashboard' | 'appointments' | 'promos' | 'customers' | 'events'
+const activeTab = ref<AdminSection>('dashboard')
+const menuOpen = ref(false)
+const menuButtonRef = ref<HTMLButtonElement | null>(null)
+const menuCloseRef = ref<HTMLButtonElement | null>(null)
+const sectionLabels: Record<AdminSection, string> = {
+  dashboard: 'Dashboard',
+  appointments: 'Citas',
+  promos: 'Promociones',
+  customers: 'Clientes',
+  events: 'Eventos',
+}
+const currentSectionLabel = computed(() => sectionLabels[activeTab.value])
+
+async function openMenu() {
+  menuOpen.value = true
+  document.body.style.overflow = 'hidden'
+  await nextTick()
+  menuCloseRef.value?.focus()
+}
+function closeMenu(returnFocus = true) {
+  if (!menuOpen.value) return
+  menuOpen.value = false
+  document.body.style.overflow = ''
+  if (returnFocus) menuButtonRef.value?.focus()
+}
+function goToSection(section: AdminSection) {
+  activeTab.value = section
+  closeMenu(false)
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+function handleMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') closeMenu()
+}
 const loadingData = ref(false)
 const lastSyncLabel = ref('')
 const actionLoadingId = ref<string | null>(null)
@@ -719,6 +752,7 @@ onMounted(async () => {
   })
 
   window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('keydown', handleMenuKeydown)
   pollingTimer = setInterval(() => {
     if (isAuthorizedSession(session.value) && document.visibilityState === 'visible') {
       void loadOverview(true)
@@ -729,6 +763,8 @@ onMounted(async () => {
 onUnmounted(() => {
   unsubscribeRealtime?.()
   window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('keydown', handleMenuKeydown)
+  document.body.style.overflow = ''
   if (pollingTimer) clearInterval(pollingTimer)
 })
 </script>
@@ -791,31 +827,109 @@ onUnmounted(() => {
 
     <!-- DASHBOARD EJECUTIVO COMPLETO -->
     <template v-else>
-      <header class="admin-toolbar">
-        <div>
-          <span class="eyebrow">THE BARBER CATS · PANEL DE CONTROL</span>
-          <div class="title-live-row">
-            <h1>Dashboard del Negocio</h1>
-            <span class="live-badge">
-              <span class="live-dot" />
-              En vivo {{ lastSyncLabel ? `· ${lastSyncLabel}` : '' }}
-            </span>
+      <header class="admin-topbar">
+        <button
+          ref="menuButtonRef"
+          type="button"
+          class="menu-toggle"
+          aria-label="Abrir menú de administración"
+          aria-controls="admin-drawer"
+          :aria-expanded="menuOpen"
+          @click="openMenu"
+        >
+          <span aria-hidden="true">☰</span>
+        </button>
+        <div class="topbar-brand">
+          <img src="/barber-cats-logo.png" alt="" class="topbar-logo" />
+          <div class="topbar-titles">
+            <strong>The Barber Cats</strong>
+            <span>{{ currentSectionLabel }}</span>
           </div>
         </div>
-        <div class="toolbar-actions">
+        <span class="live-badge" :title="lastSyncLabel ? `Actualizado ${lastSyncLabel}` : 'En vivo'">
+          <span class="live-dot" />
+          <span class="live-text">En vivo</span>
+        </span>
+      </header>
+
+      <div
+        v-if="menuOpen"
+        class="drawer-overlay"
+        aria-hidden="true"
+        @click="closeMenu()"
+      />
+      <aside
+        id="admin-drawer"
+        class="admin-drawer"
+        :class="{ open: menuOpen }"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Menú de administración"
+        :aria-hidden="!menuOpen"
+        :inert="!menuOpen"
+      >
+        <div class="drawer-head">
+          <img src="/barber-cats-logo.png" alt="" class="drawer-logo" />
+          <div>
+            <strong>The Barber Cats</strong>
+            <span>Panel de administración</span>
+          </div>
           <button
+            ref="menuCloseRef"
             type="button"
-            class="btn-secondary"
-            :disabled="loadingData"
-            @click="loadOverview()"
+            class="drawer-close"
+            aria-label="Cerrar menú"
+            @click="closeMenu()"
           >
-            {{ loadingData ? 'Actualizando...' : '↻ Actualizar datos' }}
-          </button>
-          <button type="button" class="btn-danger-outline" @click="handleSignOut">
-            Cerrar sesión
+            ✕
           </button>
         </div>
-      </header>
+        <nav class="drawer-nav" aria-label="Secciones">
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'dashboard' }" @click="goToSection('dashboard')">
+            <span aria-hidden="true">📊</span> Dashboard
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'appointments' }" @click="goToSection('appointments')">
+            <span aria-hidden="true">📅</span> Citas
+            <span class="drawer-count">{{ filteredAppointments.length }}</span>
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'customers' }" @click="goToSection('customers')">
+            <span aria-hidden="true">👥</span> Clientes
+            <span class="drawer-count">{{ activeCustomersList.length }}</span>
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'promos' }" @click="goToSection('promos')">
+            <span aria-hidden="true">📲</span> Promociones
+            <span class="drawer-count">{{ activePromosList.length }}</span>
+          </button>
+          <button type="button" class="drawer-item" :class="{ active: activeTab === 'events' }" @click="goToSection('events')">
+            <span aria-hidden="true">🗄️</span> Eventos
+            <span class="drawer-count">{{ overview.events.length }}</span>
+          </button>
+        </nav>
+        <div class="drawer-separator" />
+        <div class="drawer-nav" aria-label="Acciones">
+          <button type="button" class="drawer-item" :disabled="loadingData" @click="closeMenu(false); loadOverview()">
+            <span aria-hidden="true">↻</span> {{ loadingData ? 'Actualizando…' : 'Actualizar datos' }}
+          </button>
+          <button type="button" class="drawer-item" @click="closeMenu(false); handleExportCsv()">
+            <span aria-hidden="true">⬇</span> Exportar reporte CSV
+          </button>
+          <button
+            type="button"
+            class="drawer-item danger"
+            :disabled="actionLoadingId === 'dashboard-reset'"
+            @click="closeMenu(false); handleResetCounters()"
+          >
+            <span aria-hidden="true">⟲</span>
+            {{ actionLoadingId === 'dashboard-reset' ? 'Guardando corte…' : 'Reiniciar contadores' }}
+          </button>
+          <a class="drawer-item" href="/reservar" @click="closeMenu(false)">
+            <span aria-hidden="true">💈</span> Ver apartado de cliente
+          </a>
+          <button type="button" class="drawer-item danger" @click="closeMenu(false); handleSignOut()">
+            <span aria-hidden="true">⏻</span> Cerrar sesión
+          </button>
+        </div>
+      </aside>
 
       <!-- Alerta de seguridad SQL si faltan RPCs o tabla promotions -->
       <div
@@ -841,9 +955,19 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div v-if="feedbackMsg" class="success-box">{{ feedbackMsg }}</div>
+      <div v-if="errorMsg" class="error-box">{{ errorMsg }}</div>
+
+
+      <!-- TAB 0: RESUMEN EJECUTIVO DEL NEGOCIO -->
+      <section v-if="activeTab === 'dashboard'" class="tab-panel">
+        <div class="dashboard-head">
+          <h2>Dashboard del Negocio</h2>
+          <span class="muted">Datos útiles del periodo, sin adornos.</span>
+        </div>
       <!-- Periodo del reporte: todos los indicadores siguen esta selección -->
       <div class="report-toolbar">
-        <div class="filter-group" role="group" aria-label="Periodo del reporte">
+        <div class="period-segmented" role="group" aria-label="Periodo del reporte">
           <button
             v-for="opt in periodOptions"
             :key="opt.key"
@@ -853,19 +977,6 @@ onUnmounted(() => {
             @click="reportPeriod = opt.key"
           >
             {{ opt.label }}
-          </button>
-        </div>
-        <div class="toolbar-actions">
-          <button type="button" class="btn-secondary" @click="handleExportCsv">
-            ⬇ Exportar reporte CSV
-          </button>
-          <button
-            type="button"
-            class="btn-danger-outline"
-            :disabled="actionLoadingId === 'dashboard-reset'"
-            @click="handleResetCounters"
-          >
-            {{ actionLoadingId === 'dashboard-reset' ? 'Guardando corte...' : 'Reiniciar contadores' }}
           </button>
         </div>
       </div>
@@ -957,55 +1068,6 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="feedbackMsg" class="success-box">{{ feedbackMsg }}</div>
-      <div v-if="errorMsg" class="error-box">{{ errorMsg }}</div>
-
-      <!-- Pestañas del Dashboard -->
-      <div class="tabs-bar">
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'dashboard' }"
-          @click="activeTab = 'dashboard'"
-        >
-          📊 Resumen del Negocio
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'appointments' }"
-          @click="activeTab = 'appointments'"
-        >
-          📅 Agenda y Citas ({{ filteredAppointments.length }})
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'promos' }"
-          @click="activeTab = 'promos'"
-        >
-          📲 WhatsApp y Promos ({{ activePromosList.length }})
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'customers' }"
-          @click="activeTab = 'customers'"
-        >
-          👥 Clientes y Tarjetas ({{ activeCustomersList.length }})
-        </button>
-        <button
-          type="button"
-          class="tab-btn"
-          :class="{ active: activeTab === 'events' }"
-          @click="activeTab = 'events'"
-        >
-          🗄️ Bitácora ({{ overview.events.length }})
-        </button>
-      </div>
-
-      <!-- TAB 0: RESUMEN EJECUTIVO DEL NEGOCIO -->
-      <section v-if="activeTab === 'dashboard'" class="tab-panel">
         <!-- Agenda de Hoy (se actualiza en vivo) -->
         <article class="analytics-card">
           <div class="section-row">
@@ -2789,6 +2851,189 @@ onUnmounted(() => {
   .kpi-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Barra superior limpia + menú lateral deslizable */
+.admin-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+.menu-toggle,
+.drawer-close {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--cream);
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+.menu-toggle:focus-visible,
+.drawer-close:focus-visible,
+.drawer-item:focus-visible {
+  outline: 2px solid var(--cream);
+  outline-offset: 2px;
+}
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  flex: 1;
+}
+.topbar-logo,
+.drawer-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px solid var(--cream);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.topbar-titles {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+.topbar-titles strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar-titles span {
+  color: var(--cream);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.admin-topbar .live-badge { flex-shrink: 0; }
+.drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.62);
+}
+.admin-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 60;
+  width: min(320px, 88vw);
+  padding: 1rem;
+  overflow-y: auto;
+  background: var(--surface-1);
+  border-right: 1px solid var(--border-strong);
+  box-shadow: 24px 0 55px rgba(0, 0, 0, 0.55);
+  transform: translateX(-105%);
+  transition: transform 0.28s ease;
+  visibility: hidden;
+}
+.admin-drawer.open {
+  transform: translateX(0);
+  visibility: visible;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.drawer-head > div { flex: 1; display: flex; flex-direction: column; line-height: 1.2; }
+.drawer-head span { color: var(--text-muted); font-size: 0.8rem; }
+.drawer-nav { display: flex; flex-direction: column; gap: 0.3rem; padding-top: 0.9rem; }
+.drawer-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 48px;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.drawer-item:hover { background: var(--surface-2); }
+.drawer-item.active {
+  background: rgba(230, 186, 108, 0.14);
+  border-color: rgba(230, 186, 108, 0.55);
+  color: var(--cream);
+}
+.drawer-item.danger { color: #ffc5bf; }
+.drawer-item:disabled { opacity: 0.55; cursor: wait; }
+.drawer-count {
+  margin-left: auto;
+  min-width: 1.7rem;
+  text-align: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+.drawer-separator { height: 1px; background: var(--border); margin-top: 0.9rem; }
+.dashboard-head { display: flex; flex-direction: column; gap: 0.15rem; }
+.dashboard-head h2 { margin: 0; font-size: 1.35rem; }
+.period-segmented {
+  display: flex;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-1);
+  scrollbar-width: none;
+}
+.period-segmented::-webkit-scrollbar { display: none; }
+.period-segmented .filter-chip {
+  flex: 1 0 auto;
+  min-height: 44px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .live-text { display: none; }
+  .admin-topbar .live-badge { padding: 0.35rem; }
+  /* Clientes como tarjetas: acciones agrupadas sin tabla saturada */
+  .table-wrap { overflow: visible; }
+  .data-table { min-width: 0; table-layout: fixed; }
+  .data-table tr, .data-table td { box-sizing: border-box; max-width: 100%; }
+  .data-table thead { display: none; }
+  .data-table, .data-table tbody, .data-table tr, .data-table td { display: block; width: 100%; }
+  .data-table tr {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 0.7rem;
+    margin-bottom: 0.7rem;
+    background: var(--surface-1);
+  }
+  .data-table td { border: 0 !important; padding: 0.3rem 0.2rem !important; }
+  .rewards-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.45rem; }
+  .rewards-actions > * { min-height: 44px; justify-content: center; text-align: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-drawer { transition: none; }
 }
 
 </style>
