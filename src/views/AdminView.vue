@@ -1739,7 +1739,7 @@ onUnmounted(() => {
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
   gap: 0.85rem;
 }
 
@@ -1834,7 +1834,7 @@ onUnmounted(() => {
 .analytics-grid,
 .promo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
   gap: 1rem;
 }
 
@@ -1857,7 +1857,7 @@ onUnmounted(() => {
 
 .demo-wa-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
   gap: 0.75rem;
 }
 
@@ -1944,7 +1944,7 @@ onUnmounted(() => {
 
 .two-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   gap: 0.75rem;
 }
 
@@ -2253,4 +2253,206 @@ onUnmounted(() => {
   color: var(--text-strong);
   font-size: 0.82rem;
 }
+
+@media (max-width: 640px) {
+  .admin-page {
+    gap: 1rem;
+  }
+
+  .panel-center {
+    padding: 2rem 1rem;
+  }
+
+  .login-wrap {
+    padding: 0.5rem 0;
+  }
+
+  .login-card {
+    padding: 1.15rem;
+    border-radius: 18px;
+  }
+
+  .login-head {
+    gap: 0.75rem;
+  }
+
+  .login-logo {
+    width: 52px;
+    height: 52px;
+  }
+
+  .login-head h1,
+  .admin-toolbar h1 {
+    font-size: 1.3rem;
+  }
+
+  .field input,
+  .search-input,
+  .status-select,
+  .custom-date-filter input,
+  .qr-link-input {
+    width: 100%;
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  .admin-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .toolbar-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .toolbar-actions > * {
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .security-banner {
+    padding: 0.9rem 1rem;
+  }
+
+  .security-banner > *,
+  .section-row > * {
+    min-height: 44px;
+  }
+
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .kpi-card {
+    padding: 0.85rem;
+  }
+
+  .kpi-card strong {
+    font-size: 1.4rem;
+  }
+
+  .tabs-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .tab-btn {
+    min-height: 48px;
+    padding: 0.65rem 0.5rem;
+  }
+
+  .tab-panel {
+    padding: 1rem;
+    border-radius: 16px;
+  }
+
+  .analytics-grid,
+  .promo-grid,
+  .demo-wa-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .analytics-card,
+  .promo-form,
+  .promo-contacts,
+  .demo-wa-box,
+  .sql-setup-box {
+    padding: 1rem;
+  }
+
+  .two-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .filters-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .filter-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filter-chip {
+    min-height: 44px;
+  }
+
+  .search-input {
+    width: 100%;
+  }
+
+  .appt-row {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0.9rem;
+  }
+
+  .appt-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .appt-actions > *,
+  .rewards-actions > *,
+  .contacts-list .wa-btn {
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+
+  .data-table {
+    min-width: 640px;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: 0.7rem 0.65rem;
+    vertical-align: middle;
+  }
+
+  .wa-btn,
+  .reward-btn,
+  .btn-danger-outline {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+  }
+
+  .contacts-list li {
+    flex-wrap: wrap;
+  }
+
+  .qr-issued-box {
+    padding: 0.9rem;
+  }
+
+  .qr-issued-img {
+    width: min(200px, 100%);
+    height: auto;
+    aspect-ratio: 1;
+  }
+
+  .qr-issued-detail {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 380px) {
+  .kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 </style>

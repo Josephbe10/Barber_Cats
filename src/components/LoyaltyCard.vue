@@ -361,4 +361,48 @@ const nextRewardText = computed(() => {
 .stamp-tag.reward10 {
   color: #ff8e84;
 }
+
+@media (max-width: 640px) {
+  .vip-inner {
+    padding: 1rem;
+    gap: 1rem;
+  }
+
+  .vip-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vip-brand {
+    gap: 0.75rem;
+  }
+
+  .vip-logo {
+    width: 54px;
+    height: 54px;
+  }
+
+  .vip-brand h2 {
+    font-size: 1.25rem;
+  }
+
+  .stamps-counter {
+    align-self: flex-start;
+  }
+
+  .stamps-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.55rem;
+  }
+
+  .stamp-slot {
+    padding: 0.65rem 0.35rem;
+  }
+
+  .stamp-circle {
+    width: 42px;
+    height: 42px;
+  }
+}
+
 </style>

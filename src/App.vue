@@ -452,4 +452,147 @@ onUnmounted(() => {
   width: min(460px, 100%);
   height: 100%;
 }
+
+@media (max-width: 640px) {
+  .app-shell {
+    min-height: 100dvh;
+  }
+
+  .topbar-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.35rem;
+    padding: 0.4rem 0.75rem;
+  }
+
+  .brand {
+    gap: 0.6rem;
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .brand-logo {
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+  }
+
+  .brand-text {
+    min-width: 0;
+  }
+
+  .brand-text strong {
+    font-size: 1rem;
+    white-space: nowrap;
+  }
+
+  .brand-text small {
+    font-size: 0.62rem;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+  }
+
+  .nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.4rem;
+  }
+
+  .nav-link,
+  .bot-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0.45rem 0.3rem;
+    font-size: 0.78rem;
+    line-height: 1.2;
+    text-align: center;
+  }
+
+  .admin-topbar .topbar-inner {
+    gap: 0.45rem;
+  }
+
+  .admin-topbar .brand-text small {
+    display: none;
+  }
+
+  .admin-badge {
+    font-size: 0.58rem;
+    padding: 0.14rem 0.42rem;
+  }
+
+  .promo-alert-inner {
+    padding: 0.6rem 0.75rem;
+    gap: 0.55rem;
+  }
+
+  .promo-alert-actions {
+    margin-left: auto;
+  }
+
+  .promo-cta {
+    min-height: 44px;
+    padding: 0.55rem 0.9rem;
+  }
+
+  .promo-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .main-content {
+    padding: 1rem 0.75rem calc(6.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .footer {
+    padding: 1rem 0.75rem calc(6rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .floating-bot-btn {
+    right: max(0.75rem, env(safe-area-inset-right, 0px));
+    bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+    min-height: 52px;
+    gap: 0.5rem;
+    padding: 0.45rem 0.9rem 0.45rem 0.45rem;
+    font-size: 0.86rem;
+  }
+
+  .floating-bot-avatar {
+    width: 34px;
+    height: 34px;
+  }
+
+  .bot-drawer-backdrop {
+    padding: 0;
+  }
+
+  .bot-drawer-panel {
+    width: 100%;
+    height: 100dvh;
+  }
+}
+
+@media (max-width: 380px) {
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+  }
+
+  .brand-text strong {
+    font-size: 0.94rem;
+  }
+
+  .brand-text small {
+    display: none;
+  }
+
+  .nav-link,
+  .bot-nav-btn {
+    font-size: 0.72rem;
+    padding-inline: 0.2rem;
+  }
+}
+
 </style>

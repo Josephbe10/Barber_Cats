@@ -189,7 +189,7 @@ onMounted(async () => {
 
 .details-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
   gap: 1.25rem;
 }
 
@@ -298,4 +298,40 @@ onMounted(async () => {
 .location-mini strong {
   color: var(--cream);
 }
+
+@media (max-width: 640px) {
+  .page-header h1 {
+    font-size: 1.6rem;
+  }
+
+  .lookup-bar {
+    padding: 0.75rem;
+  }
+
+  .lookup-bar input {
+    flex-basis: 100%;
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  .detail-panel,
+  .not-found-box {
+    padding: 1rem;
+    border-radius: 16px;
+  }
+
+  .detail-list li {
+    padding: 0.7rem 0.8rem;
+  }
+
+  .cancel-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.5rem;
+  }
+}
+
 </style>
