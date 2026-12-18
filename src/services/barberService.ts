@@ -135,6 +135,17 @@ const FALLBACK_SERVICES: ServiceItem[] = [
     duration_minutes: 30,
     active: true,
   },
+  {
+    // Precio provisional de demostración (investigado el 2026-12-17):
+    // debe confirmarlo Karen antes de venderlo como precio definitivo.
+    // El servicio reservable real se crea en Supabase con
+    // supabase/SQL_ALACIADO_PERMANENTE.sql.
+    id: 'fallback-alaciado-permanente',
+    name: 'Alaciado Permanente (precio aprox.)',
+    price: 600,
+    duration_minutes: 120,
+    active: true,
+  },
 ]
 
 export const PRODUCTION_SECURITY_SQL = `-- Ejecuta este script en Supabase -> SQL Editor -> New Query
