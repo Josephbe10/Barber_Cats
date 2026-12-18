@@ -347,7 +347,13 @@ function parseNaturalTime(text: string): string | null {
 
 async function handleSendText() {
   const raw = userInput.value.trim()
-  if (!raw || submitting.value || isTyping.value) return
+  if (!raw || submitting.value) return
+  // No descartar un envío rápido (pegar + Enter) mientras el bot "escribe":
+  // esperar a que termine el mensaje en curso y procesar el texto.
+  for (let i = 0; i < 25 && isTyping.value; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  if (submitting.value) return
   userInput.value = ''
 
   if (step.value === 'phone') {
@@ -503,17 +509,21 @@ async function confirmBookingFromBot() {
       marketingOptIn: false,
     })
     bookingResult.value = result
-    rememberedCustomer.value = await saveRememberedCustomer({
+    const savedProfile = await saveRememberedCustomer({
       fullName: result.customer.full_name,
       phone: result.customer.phone,
     })
+    if (savedProfile) rememberedCustomer.value = savedProfile
     step.value = 'done'
     emit('booked', result)
     const welcomeText = result.isReturningCustomer
       ? `¡Gracias por regresar, ${result.customer.full_name}!`
       : `¡Bienvenido a The Barber Cats, ${result.customer.full_name}!`
+    const rememberNote = savedProfile
+      ? ' Recordamos tus datos solo en este teléfono/navegador para agendar más rápido la próxima vez.'
+      : ' Tu cita quedó guardada, pero este navegador no permitió recordar tus datos para la próxima vez (puede ocurrir en modo privado).'
     await pushBotMessage(
-      `${welcomeText} Tu cita quedó confirmada y bloqueada exclusivamente para ti el ${formatDateLong(selectedDate.value)} a las ${selectedSlot.value.label}.`,
+      `${welcomeText} Tu cita quedó confirmada y bloqueada exclusivamente para ti el ${formatDateLong(selectedDate.value)} a las ${selectedSlot.value.label}.${rememberNote}`,
       150
     )
   } catch (err) {

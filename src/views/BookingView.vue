@@ -59,6 +59,7 @@ const recognizedFirstName = computed(() =>
   rememberedCustomer.value ? firstNameOf(rememberedCustomer.value.fullName) : ''
 )
 const nameAutofilled = ref(false)
+const rememberedSaveOk = ref<boolean | null>(null)
 let recognitionRequest = 0
 const marketingOptIn = ref(false)
 
@@ -221,6 +222,9 @@ function applyCustomDate() {
 
 async function loadRememberedProfileSilently() {
   rememberedCustomer.value = await loadRememberedCustomer()
+  // Si el teléfono ya estaba escrito/autocompletado antes de que el perfil
+  // terminara de cargar, el watch ya corrió sin perfil: re-verificar ahora.
+  if (phone.value) void checkPhoneRecognition()
 }
 
 async function checkPhoneRecognition() {
@@ -281,10 +285,14 @@ async function handleSubmitBooking() {
           : null,
     })
     confirmedBooking.value = result
-    rememberedCustomer.value = await saveRememberedCustomer({
+    const savedProfile = await saveRememberedCustomer({
       fullName: result.customer.full_name,
       phone: result.customer.phone,
     })
+    rememberedSaveOk.value = savedProfile !== null
+    // Si el navegador bloquea el almacenamiento (p. ej. modo privado), no
+    // perder en memoria el perfil anterior que sí sigue guardado.
+    if (savedProfile) rememberedCustomer.value = savedProfile
     selectedTimeValue.value = ''
     await loadDayAvailability(selectedDate.value)
   } catch (err) {
@@ -307,6 +315,7 @@ async function handleBotBooked(_result: BookingResult) {
 
 function resetForNewBooking() {
   confirmedBooking.value = null
+  rememberedSaveOk.value = null
   submitError.value = ''
   selectedTimeValue.value = ''
   recognizedByPhone.value = false
@@ -511,6 +520,12 @@ onUnmounted(() => {
           <div class="confirm-actions">
             <p class="automatic-notice">
               Tu reservación quedó guardada. El aviso al administrador se envía automáticamente cuando la integración de WhatsApp está activa.
+            </p>
+            <p v-if="rememberedSaveOk === true" class="automatic-notice">
+              Recordamos tus datos solo en este teléfono/navegador para agendar más rápido la próxima vez.
+            </p>
+            <p v-else-if="rememberedSaveOk === false" class="automatic-notice">
+              Tu cita quedó guardada, pero este navegador no permitió recordar tus datos para la próxima vez (puede ocurrir en modo privado).
             </p>
             <button type="button" class="btn-secondary" @click="goToLoyalty">
               Ver mi Tarjeta de Fidelidad
@@ -720,6 +735,8 @@ onUnmounted(() => {
                     autocomplete="tel"
                     placeholder="Ej. 5512345678"
                     required
+                    @change="checkPhoneRecognition"
+                    @blur="checkPhoneRecognition"
                   />
                 </label>
 
